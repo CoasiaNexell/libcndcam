@@ -1,0 +1,28 @@
+%YAML:1.0
+# NSDNet engine table for stereo_depth_node (parameter engine_table). Same
+# structure and keys as depth_engines.nsdnet.engines in cndcam-viewer's
+# cndcam_config.yaml; keep the two in step when engines are added or renamed.
+#
+# Each engine is trained for one baseline: the group is the one nearest the
+# calibration's baseline, and none if every group is more than
+# baseline_match_mm away. Within the group, the entry for the exact rectified
+# output size; a size with no entry gets no engine (no nearest-size fallback).
+# file: relative to the model_dir parameter, or an absolute path.
+cndcam_ros_engines:
+  version: 1
+  depth_engines:
+    nsdnet:
+      baseline_match_mm: 15
+      engines:
+        - baseline_mm: 60       # CNS100
+          sizes:
+            - { width: 2000, height: 1500, file: "nsdnet_baseline60_960x720_large_base2_fp16_v1.0.engine" }
+            - { width: 1920, height: 1440, file: "nsdnet_baseline60_960x720_large_base2_fp16_v1.0.engine" }
+            - { width: 1920, height: 1080, file: "nsdnet_baseline60_960x540_large_base2_fp16_v1.0.engine" }
+            - { width: 1280, height: 960,  file: "nsdnet_baseline60_640x480_small_base2_fp16_v1.0.engine" }
+        - baseline_mm: 20       # CNS101
+          sizes:
+            - { width: 2000, height: 1500, file: "nsdnet_baseline20_960x720_large_base2_fp16_v1.0.engine" }
+            - { width: 1920, height: 1440, file: "nsdnet_baseline20_960x720_large_base2_fp16_v1.0.engine" }
+            - { width: 1920, height: 1080, file: "nsdnet_baseline20_960x540_large_base2_fp16_v1.0.engine" }
+            - { width: 1280, height: 960,  file: "nsdnet_baseline20_640x480_small_base2_fp16_v1.0.engine" }

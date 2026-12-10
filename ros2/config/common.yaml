@@ -1,0 +1,12 @@
+# Parameters shared by both camera types. camera.launch.py layers this file
+# first and then usb.yaml/gmsl.yaml on top of it, so a key here is the
+# fallback and the type-specific file wins on overlap. camera_name is not
+# set here: it is a launch argument, because it also names the namespace.
+/**:
+  ros__parameters:
+    width: 0
+    height: 0
+    fps: 0
+    # depth/image_color (usb_camera_node, stereo_depth_node): false leaves the
+    # topic unadvertised.
+    publish_depth_color: true

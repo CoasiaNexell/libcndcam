@@ -1,0 +1,9 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_dependency(OpenCV)
+find_dependency(cndcam_core)
+
+include("${CMAKE_CURRENT_LIST_DIR}/cndcam_depthfilterTargets.cmake")
+
+check_required_components(cndcam_depthfilter)

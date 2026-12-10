@@ -1,0 +1,9 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_dependency(cndcam_core)
+find_dependency(OpenCV COMPONENTS core imgproc calib3d)
+
+include("${CMAKE_CURRENT_LIST_DIR}/cndcam_rectifyTargets.cmake")
+
+check_required_components(cndcam_rectify)

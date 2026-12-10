@@ -1,0 +1,55 @@
+{
+ "format": "swisp-conform-case/1",
+ "id": "chroma_odd_510x382",
+ "engine": "chroma_nr",
+ "kind": "image",
+ "title": "Quarter resolution with odd cells",
+ "description": "510x382: the 2x2 cell grid is 255x191 (odd both ways), the quarter-resolution planes' edges. Patches with x8 noise.",
+ "stages_on": [
+  "demosaic",
+  "blc",
+  "wb",
+  "ccm",
+  "tone",
+  "chroma_nr"
+ ],
+ "source": "synthetic: ColorChecker x0.5, model noise at x8, seed 10",
+ "width": 510,
+ "height": 382,
+ "bits": 10,
+ "pattern": "BGGR",
+ "eyes": "mono",
+ "output": "BGR8",
+ "sensor_mode": -1,
+ "shading_corner_field": 0.0,
+ "inputs": [
+  "input_l.raw16"
+ ],
+ "input_layout": "raw16_msb",
+ "sensor": [
+  {
+   "exposure_us": 16667,
+   "gain": 800,
+   "red_balance": 584,
+   "blue_balance": 377
+  }
+ ],
+ "profile": {
+  "module_profile": "",
+  "usage_profile": "",
+  "awb_calibration": "",
+  "overrides": ""
+ },
+ "isp_config": "isp_config.yaml",
+ "frames": 2,
+ "golden": {
+  "default": [
+   "golden_l.bin"
+  ]
+ },
+ "tolerance": {
+  "max_abs": 0,
+  "mean_abs": 0.0,
+  "diff_fraction": 0.0
+ }
+}

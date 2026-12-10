@@ -1,0 +1,20 @@
+%YAML:1.0
+isp_config:
+  ae:
+    enabled: off
+    flicker_hz: 60
+    exposure_max_us: 16667
+    exposure_min_us: 0
+    gain_max: 16
+    target: 0.18
+    ev_stops: 0
+    metering: center
+    roi: { x: 0, y: 0, w: 1, h: 1 }
+    speed: 1
+  awb: { enabled: off }
+  ccm: { mode: off }
+  tone: { curve: gamma, gamma: 2.4, contrast: 0.5, lift: 0.06 }
+  chroma_nr: { enabled: off, strength: 1.5 }
+  luma_nr: { enabled: off, strength: 1 }
+  sharpen: { profile: off, strength: 1 }
+  want_raw: off

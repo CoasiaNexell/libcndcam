@@ -1,0 +1,64 @@
+%YAML:1.0
+# cndcam-viewer config: startup defaults, NSDNet engine files and ISP presets.
+#
+# The viewer reads the first of: the file given with --config, $CNDCAM_CONFIG,
+# cndcam_config.yaml beside the executable, <prefix>/etc/cndcam/ when installed,
+# or this one in the source tree for a viewer run from the build tree. Paths are
+# relative to the folder this file is in (absolute paths work too). Missing
+# startup keys keep their built-in defaults. The log shows which file was read
+# and what was applied each time the CNS session opens. The SGBM matcher is set
+# in the Controls panel (rows under Depth Engine while SGBM is picked).
+cndcam_viewer_config:
+  version: 1
+
+  # Startup defaults. Edit this block and restart the viewer; no rebuild needed.
+  # Missing keys keep the built-in values shown here. CNS-only options are nested.
+  startup:
+    session: "cns"              # cns | cnd
+    cns:
+      left_camera: 101          # /dev/video101; -1 means unselected
+      right_camera: 100         # /dev/video100; -1 means unselected
+      depth_engine: "nsdnet"    # nsdnet | sgbm
+      sensor_mode: "auto"      # picked at open from the driver's mode list by width / height / fps
+      width: 1920               # capture mode width, per eye
+      height: 1080
+      fps: 30
+      auto_apply: 1             # 0: wait for Apply; 1: open on entering CNS
+
+  # The CNS camera's ISP tuning is the module profile installed with the
+  # Nexell SW ISP (/usr/share/nexell_swisp/profiles/cns/module.bin), with
+  # /var/lib/nexell_swisp/overrides.yaml over it when present.
+
+  # ---------------------------------------------------------------------------
+  # Per depth engine
+  #
+  # engines: NSDNet's TensorRT engines (NSDNet v1.0) for the JetPack of the build.
+  #          Each one is trained for a single baseline, so the group is picked
+  #          by the baseline in the calibration the camera is opened with (the
+  #          nearest of the groups): CNS100 is 60 mm, CNS101 is 20 mm. Within the
+  #          group, one line per rectified output size the engine was made for.
+  #          An engine's input is about that size halved (960x720 is 1920x1440
+  #          at half size; 2000x1500 uses the same engine, letterboxed in).
+  #          These sizes are also the only sensor modes the 2D and 3D tabs
+  #          offer, with either depth engine (Preview offers every mode). A
+  #          size with no line: NSDNet fails on Apply if it is open; an engine
+  #          for another size is never used in its place.
+  #          An engine runs only on the TensorRT version it was built with;
+  #          on another JetPack, rebuild it and point these paths at the result.
+  # ---------------------------------------------------------------------------
+  depth_engines:
+    nsdnet:
+      # Sizes with no engine: 1280x720, 640x480.
+      engines:
+        - baseline_mm: 60       # CNS100
+          sizes:
+            - { width: 2000, height: 1500, file: "../../resource/models/nsdnet_baseline60_960x720_large_base2_fp16_v1.0.engine" }
+            - { width: 1920, height: 1440, file: "../../resource/models/nsdnet_baseline60_960x720_large_base2_fp16_v1.0.engine" }
+            - { width: 1920, height: 1080, file: "../../resource/models/nsdnet_baseline60_960x540_large_base2_fp16_v1.0.engine" }
+            - { width: 1280, height: 960,  file: "../../resource/models/nsdnet_baseline60_640x480_small_base2_fp16_v1.0.engine" }
+        - baseline_mm: 20       # CNS101
+          sizes:
+            - { width: 2000, height: 1500, file: "../../resource/models/nsdnet_baseline20_960x720_large_base2_fp16_v1.0.engine" }
+            - { width: 1920, height: 1440, file: "../../resource/models/nsdnet_baseline20_960x720_large_base2_fp16_v1.0.engine" }
+            - { width: 1920, height: 1080, file: "../../resource/models/nsdnet_baseline20_960x540_large_base2_fp16_v1.0.engine" }
+            - { width: 1280, height: 960,  file: "../../resource/models/nsdnet_baseline20_640x480_small_base2_fp16_v1.0.engine" }

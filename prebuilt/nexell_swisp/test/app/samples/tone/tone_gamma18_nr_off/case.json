@@ -1,0 +1,22 @@
+{
+  "format": "swisp-conform-case/1",
+  "id": "tone_gamma18_nr_off",
+  "engine": "tone",
+  "kind": "image",
+  "title": "Sample: gamma 1.8, contrast 0.5, lift 0.05, NR off",
+  "description": "App self-test sample (swisp_gpu1). Tone curve parameters through isp_config.yaml, both denoisers off.",
+  "stages_on": ["demosaic", "blc", "wb", "ccm", "tone"],
+  "source": "cndcam_sw_isp_validation harness vectors HT-ISP-TN-05/v005_sweep_contrast1.0_host/input.raw16",
+  "width": 512,
+  "height": 512,
+  "bits": 10,
+  "pattern": "RGGB",
+  "eyes": "mono",
+  "output": "BGR8",
+  "inputs": ["input_l.raw16"],
+  "sensor": [ { "exposure_us": 16667, "gain": 400, "red_balance": 256, "blue_balance": 256 } ],
+  "isp_config": "isp_config.yaml",
+  "frames": 3,
+  "golden": { "default": ["golden_l.bin"] },
+  "tolerance": { "max_abs": 0, "mean_abs": 0.0, "diff_fraction": 0.0 }
+}

@@ -1,0 +1,58 @@
+# Build output
+/build/
+build/
+
+# `cmake --install` output. A staging tree assembled from build/, so it is
+# reproducible from a build and nothing in it is authored here.
+install/
+
+# TensorRT / model weights are large, GPU/TensorRT-version specific binaries.
+# Outside resource/models/ they are local builds and stay out of git; the
+# NSDNet models the SDK ships live in resource/models/ and are all tracked
+# there, described in its README_Model.md.
+*.onnx
+*.trt
+*.plan
+
+# The Jetson build generates this symlink. Keep the legacy models directory trackable.
+/resource/models
+!/resource/models/
+
+# Editor / IDE local state
+.vs/
+.vscode/
+
+# Out-of-tree build directories beyond the default build/
+build_win/
+build-*/
+
+# Scratch space for local experiments and captures
+temp/
+
+# What cndcam-viewer's Save Frame / Save Depth write, under the directory it
+# was started in
+capture/
+
+# Vendor SDK originals and reference material, kept local only.
+third-party/
+
+# Confidential vendor material kept out of the public repository. The flash-read
+# engine under src/ contains no vendor values -- every selector, field offset,
+# memory type and address lives here, behind the interface in
+# esp876_layout.hpp, so this tree can stay private while the repo is not.
+private/
+
+# Flash backups taken off a physical module. These are per-unit factory data --
+# the calibration log carries that module's serial -- so they belong with the
+# hardware, not in a public repository. Take one before any write with
+#   cndcam_esp876_xu_probe --flash-dump <dir>
+calib_data/flash_backup_*/
+
+# Working notes that are not part of the published documentation: the XU
+# migration record and the per-product capability comparison. They quote vendor
+# material and measurements from specific units, and they change faster than a
+# release does. Keep them with whoever is doing the work.
+doc/internal/
+
+# ImGui window layout, written by cndcam-viewer in its working directory
+imgui.ini

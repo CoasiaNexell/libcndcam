@@ -1,0 +1,54 @@
+{
+ "format": "swisp-conform-case/1",
+ "id": "wb_a_grey",
+ "engine": "wb",
+ "kind": "image",
+ "title": "Sensor balance 318/654",
+ "description": "A neutral wedge (equal balanced R, G, B, 12 steps from black) with balance 318/654 (the A point): the A matrix.",
+ "stages_on": [
+  "demosaic",
+  "blc",
+  "wb",
+  "ccm",
+  "tone"
+ ],
+ "source": "synthetic: neutral wedge 0..0.95",
+ "width": 256,
+ "height": 192,
+ "bits": 10,
+ "pattern": "GRBG",
+ "eyes": "mono",
+ "output": "BGR8",
+ "sensor_mode": -1,
+ "shading_corner_field": 0.0,
+ "inputs": [
+  "input_l.raw16"
+ ],
+ "input_layout": "raw16_msb",
+ "sensor": [
+  {
+   "exposure_us": 16667,
+   "gain": 100,
+   "red_balance": 318,
+   "blue_balance": 654
+  }
+ ],
+ "profile": {
+  "module_profile": "",
+  "usage_profile": "",
+  "awb_calibration": "",
+  "overrides": ""
+ },
+ "isp_config": "isp_config.yaml",
+ "frames": 2,
+ "golden": {
+  "default": [
+   "golden_l.bin"
+  ]
+ },
+ "tolerance": {
+  "max_abs": 0,
+  "mean_abs": 0.0,
+  "diff_fraction": 0.0
+ }
+}

@@ -1,0 +1,54 @@
+{
+ "format": "swisp-conform-case/1",
+ "id": "luma_synth_x8",
+ "engine": "luma_nr",
+ "kind": "image",
+ "title": "Synthetic edges with x8 noise",
+ "description": "Edges, star and steps with noise drawn from the sensor's own model at x8: the filter keeps edges and flattens the flats.",
+ "stages_on": [
+  "demosaic",
+  "blc",
+  "wb",
+  "tone",
+  "luma_nr"
+ ],
+ "source": "synthetic: edges x0.5, model noise at x8, seed 8",
+ "width": 512,
+ "height": 384,
+ "bits": 10,
+ "pattern": "GRBG",
+ "eyes": "mono",
+ "output": "BGR8",
+ "sensor_mode": -1,
+ "shading_corner_field": 0.0,
+ "inputs": [
+  "input_l.raw16"
+ ],
+ "input_layout": "raw16_msb",
+ "sensor": [
+  {
+   "exposure_us": 16667,
+   "gain": 800,
+   "red_balance": 256,
+   "blue_balance": 256
+  }
+ ],
+ "profile": {
+  "module_profile": "",
+  "usage_profile": "",
+  "awb_calibration": "",
+  "overrides": ""
+ },
+ "isp_config": "isp_config.yaml",
+ "frames": 2,
+ "golden": {
+  "default": [
+   "golden_l.bin"
+  ]
+ },
+ "tolerance": {
+  "max_abs": 0,
+  "mean_abs": 0.0,
+  "diff_fraction": 0.0
+ }
+}

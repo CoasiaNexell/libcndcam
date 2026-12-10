@@ -1,0 +1,54 @@
+{
+ "format": "swisp-conform-case/1",
+ "id": "ccm_a_patches24",
+ "engine": "ccm",
+ "kind": "image",
+ "title": "Matrix at A balance",
+ "description": "ColorChecker made for the A matrix, balance 318/654, ccm.mode sensor: the chart comes back near its sRGB values.",
+ "stages_on": [
+  "demosaic",
+  "blc",
+  "wb",
+  "ccm",
+  "tone"
+ ],
+ "source": "synthetic: ColorChecker 24 through inverse A matrix",
+ "width": 512,
+ "height": 384,
+ "bits": 10,
+ "pattern": "RGGB",
+ "eyes": "mono",
+ "output": "BGR8",
+ "sensor_mode": -1,
+ "shading_corner_field": 0.0,
+ "inputs": [
+  "input_l.raw16"
+ ],
+ "input_layout": "raw16_msb",
+ "sensor": [
+  {
+   "exposure_us": 16667,
+   "gain": 100,
+   "red_balance": 318,
+   "blue_balance": 654
+  }
+ ],
+ "profile": {
+  "module_profile": "",
+  "usage_profile": "",
+  "awb_calibration": "",
+  "overrides": ""
+ },
+ "isp_config": "isp_config.yaml",
+ "frames": 2,
+ "golden": {
+  "default": [
+   "golden_l.bin"
+  ]
+ },
+ "tolerance": {
+  "max_abs": 0,
+  "mean_abs": 0.0,
+  "diff_fraction": 0.0
+ }
+}

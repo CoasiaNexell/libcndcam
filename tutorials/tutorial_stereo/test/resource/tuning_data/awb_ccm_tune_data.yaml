@@ -1,0 +1,33 @@
+%YAML:1.0
+---
+# White balance and colour correction shared by every board: the mean of
+# color_GL6.yaml, color_GL2.yaml and color_L2F2.2.yaml (balance gains geometric,
+# matrices arithmetic). Same fields as those files; see them for what each means.
+#
+# Why one file is enough: applied to the other boards' 2026-10-07 captures, a
+# board's own file left the grey patches 0.8-1.0% off neutral on average, this
+# one 1.2-1.3% (worst 2.1%), another board's file 1.5-1.9% (worst 3.1%); dE00
+# moved by 0.1 at most. Live AWB on L2F2.2 and GL2 with this file programmed
+# balances within 1% of each board's own calibration at every booth light.
+board: "common"
+sensor: "s5k3lu"
+sensor_mode: 3
+date: "2026-10-07"
+boards: [ "GL6", "GL2", "L2F2.2" ]
+illuminants:
+   - { name: "D65", cct: 6500,
+       ccm: [ 1.6559, -0.3797, -0.2762, -0.3526, 1.7932, -0.4407, -0.1152, -0.5521, 1.6673 ],
+       left: { red_balance: 584, blue_balance: 377, gain_r: 2.2799, gain_b: 1.4709 },
+       right: { red_balance: 583, blue_balance: 375, gain_r: 2.2774, gain_b: 1.4656 } }
+   - { name: "CWF", cct: 4150,
+       ccm: [ 2.0542, -0.8299, -0.2243, -0.5174, 1.7009, -0.1835, -0.1503, -0.7476, 1.8979 ],
+       left: { red_balance: 488, blue_balance: 614, gain_r: 1.9050, gain_b: 2.3968 },
+       right: { red_balance: 487, blue_balance: 611, gain_r: 1.9034, gain_b: 2.3860 } }
+   - { name: "A", cct: 2850,
+       ccm: [ 1.5582, -0.0691, -0.4891, -0.5193, 1.8281, -0.3089, -0.4145, -1.2177, 2.6323 ],
+       left: { red_balance: 318, blue_balance: 654, gain_r: 1.2439, gain_b: 2.5542 },
+       right: { red_balance: 319, blue_balance: 651, gain_r: 1.2446, gain_b: 2.5437 } }
+   - { name: "H", cct: 2300,
+       ccm: [ 1.5118, 0.0999, -0.6118, -0.6200, 1.7995, -0.1796, -0.7290, -1.4271, 3.1561 ],
+       left: { red_balance: 266, blue_balance: 741, gain_r: 1.0398, gain_b: 2.8950 },
+       right: { red_balance: 267, blue_balance: 738, gain_r: 1.0417, gain_b: 2.8825 } }

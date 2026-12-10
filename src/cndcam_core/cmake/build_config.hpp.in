@@ -1,0 +1,12 @@
+#pragma once
+// build_config.hpp - what this build of the SDK was configured with. Generated
+// at configure time (src/cndcam_core/cmake/build_config.hpp.in) and installed
+// with the headers, so an application sees the same answer the libraries were
+// built with.
+
+// 1 when this build has the Nexell SW ISP (libnexell-swisp; a Jetson with the
+// package installed). The ISP's settings exist only then: cndcam/isp_config.hpp,
+// cndcam/isp_config_io.hpp, StereoOpenParams::isp and IStereoIspControl. An
+// application that also builds without it puts its uses under
+// #if CNDCAM_WITH_SWISP.
+#cmakedefine01 CNDCAM_WITH_SWISP

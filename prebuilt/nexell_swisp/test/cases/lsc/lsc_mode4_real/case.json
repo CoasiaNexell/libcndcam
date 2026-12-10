@@ -1,0 +1,54 @@
+{
+ "format": "swisp-conform-case/1",
+ "id": "lsc_mode4_real",
+ "engine": "lsc",
+ "kind": "image",
+ "title": "Mode 4 real capture",
+ "description": "A real 1280x960 frame (mode 4, corner field 0.640, GRBG) with shading on, sRGB tone, nothing else optional. Sensor state as the tutorial's config_from_image.json gives it (16667 us, gain x1, balance 256/256); the capture-time values were not recorded.",
+ "stages_on": [
+  "demosaic",
+  "blc",
+  "wb",
+  "lsc",
+  "tone"
+ ],
+ "source": "real capture 1280x960_L.raw (1280x960, frame 0)",
+ "width": 1280,
+ "height": 960,
+ "bits": 10,
+ "pattern": "GRBG",
+ "eyes": "mono",
+ "output": "BGR8",
+ "sensor_mode": 4,
+ "shading_corner_field": 0.0,
+ "inputs": [
+  "input_l.raw16"
+ ],
+ "input_layout": "raw16_msb",
+ "sensor": [
+  {
+   "exposure_us": 16667,
+   "gain": 100,
+   "red_balance": 256,
+   "blue_balance": 256
+  }
+ ],
+ "profile": {
+  "module_profile": "",
+  "usage_profile": "",
+  "awb_calibration": "",
+  "overrides": ""
+ },
+ "isp_config": "isp_config.yaml",
+ "frames": 2,
+ "golden": {
+  "default": [
+   "golden_l.bin"
+  ]
+ },
+ "tolerance": {
+  "max_abs": 0,
+  "mean_abs": 0.0,
+  "diff_fraction": 0.0
+ }
+}

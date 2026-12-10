@@ -1,0 +1,12 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_dependency(cndcam_core)
+find_dependency(cndcam_depthcam)
+find_dependency(cndcam_rectify)
+# stereo_pipeline.hpp exposes cv::Mat.
+find_dependency(OpenCV COMPONENTS core)
+
+include("${CMAKE_CURRENT_LIST_DIR}/cndcam_calcdepthTargets.cmake")
+
+check_required_components(cndcam_calcdepth)

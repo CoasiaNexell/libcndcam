@@ -1,0 +1,15 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+# The public interface only requires cndcam_core types such as Frame.
+# OpenCV is a private link, so consumers do not need it here.
+find_dependency(cndcam_core)
+# The GMSL source runs on the Nexell SW ISP (libnexell_swisp), a public link,
+# when this build has it.
+if(@CNDCAM_DEPTHCAM_WITH_SWISP@)
+    find_dependency(nexell_swisp 0.10)
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/cndcam_depthcamTargets.cmake")
+
+check_required_components(cndcam_depthcam)

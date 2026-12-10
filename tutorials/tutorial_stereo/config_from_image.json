@@ -1,0 +1,37 @@
+{
+    "engine": "../../resource/models/nsdnet_baseline60_960x540_large_base2_fp16_v1.0.engine",
+    "__comment_about_calibration" : "If the EEPROM is already programmed, calib.yaml is not needed.",
+    "calibration": "./test/resource/calib_data/L6/L6-001/calib.yaml",
+    "__comment_about_module_profile": "Empty: the SW ISP module installed with the library (the released SW ISP takes no other).",
+    "module_profile": "",
+    "__comment_about_force_to_insert": "before_isp, before_rectify, after_rectify",
+    "force_to_insert": "before_isp",
+    "raw_bayer_pattern": "GRBG",
+    "left_image": "./test/image_before_isp/1920x1080_L.raw",
+    "right_image": "./test/image_before_isp/1920x1080_R.raw",
+    "cndcam_isp_en": 1,
+    "cndcam_isp": {
+        "__comment": "Captured metadata: sensor_gain 100 = x1, WB red/blue 256 = x1. Replace example values with capture-time values.",
+        "exposure_us": 16667,
+        "sensor_gain": 100,
+        "white_balance": {
+            "left": { "red": 256, "blue": 256 },
+            "right": { "red": 256, "blue": 256 }
+        },
+        "shading": 1,
+        "__comment_about_shading_corner_field" : "only for sensor_mode -1(1920x1080) case",
+        "shading_corner_field": 0.881,
+        "ccm": 1,
+        "denoise": 1,
+        "luma_denoise": 1
+    },
+    "width": 1920,
+    "height": 1080,
+    "output_width": 640,
+    "output_height": 360,
+    "sensor_mode": 3,
+    "__comment_about_output_mode": "disparity, depth, depth_color, or empty string for no display",
+    "output_mode": "depth",
+    "info_duration": 30
+}
+

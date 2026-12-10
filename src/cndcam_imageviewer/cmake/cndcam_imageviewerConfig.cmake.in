@@ -1,0 +1,9 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_dependency(cndcam_core)
+# GLFW, ImGui, and OpenCV are linked privately, so they do not propagate to consumers.
+
+include("${CMAKE_CURRENT_LIST_DIR}/cndcam_imageviewerTargets.cmake")
+
+check_required_components(cndcam_imageviewer)

@@ -1,0 +1,23 @@
+{
+  "format": "swisp-conform-case/1",
+  "id": "base_rggb_512",
+  "engine": "base",
+  "kind": "image",
+  "title": "Sample: module defaults, 512x512 RGGB",
+  "description": "App self-test sample (swisp_gpu1). The installed module's default IspConfig, gain x1, neutral balance.",
+  "stages_on": ["demosaic", "blc", "wb", "ccm", "tone", "chroma_nr", "luma_nr"],
+  "source": "cndcam_sw_isp_validation harness vectors HT-ISP-TN-05/v005_sweep_contrast1.0_host/input.raw16",
+  "width": 512,
+  "height": 512,
+  "bits": 10,
+  "pattern": "RGGB",
+  "eyes": "mono",
+  "output": "BGR8",
+  "sensor_mode": -1,
+  "inputs": ["input_l.raw16"],
+  "input_layout": "raw16_msb",
+  "sensor": [ { "exposure_us": 16667, "gain": 100, "red_balance": 256, "blue_balance": 256 } ],
+  "frames": 3,
+  "golden": { "default": ["golden_l.bin"] },
+  "tolerance": { "max_abs": 0, "mean_abs": 0.0, "diff_fraction": 0.0 }
+}

@@ -1,0 +1,54 @@
+{
+ "format": "swisp-conform-case/1",
+ "id": "sharpen_natural_x1",
+ "engine": "sharpen",
+ "kind": "image",
+ "title": "Sharpen: natural profile",
+ "description": "Star, steps, thin lines and colour edges with model noise at x1; natural profile (mild unsharp mask) at x1. sRGB, matrix off, no denoise.",
+ "stages_on": [
+  "demosaic",
+  "blc",
+  "wb",
+  "tone",
+  "sharpen"
+ ],
+ "source": "synthetic: edges, model noise at x1, seed 11",
+ "width": 512,
+ "height": 384,
+ "bits": 10,
+ "pattern": "GRBG",
+ "eyes": "mono",
+ "output": "BGR8",
+ "sensor_mode": -1,
+ "shading_corner_field": 0.0,
+ "inputs": [
+  "input_l.raw16"
+ ],
+ "input_layout": "raw16_msb",
+ "sensor": [
+  {
+   "exposure_us": 16667,
+   "gain": 100,
+   "red_balance": 256,
+   "blue_balance": 256
+  }
+ ],
+ "profile": {
+  "module_profile": "",
+  "usage_profile": "",
+  "awb_calibration": "",
+  "overrides": ""
+ },
+ "isp_config": "isp_config.yaml",
+ "frames": 2,
+ "golden": {
+  "default": [
+   "golden_l.bin"
+  ]
+ },
+ "tolerance": {
+  "max_abs": 0,
+  "mean_abs": 0.0,
+  "diff_fraction": 0.0
+ }
+}

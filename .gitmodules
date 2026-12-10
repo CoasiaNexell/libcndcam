@@ -1,0 +1,3 @@
+[submodule "resource/driver/platform/Jetson/cndcam_jetson_bsp"]
+	path = resource/driver/platform/Jetson/cndcam_jetson_bsp
+	url = git@github.com:CoasiaNexell/cndcam_jetson_bsp.git

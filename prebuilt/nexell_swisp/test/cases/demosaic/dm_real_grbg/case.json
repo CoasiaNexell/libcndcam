@@ -1,0 +1,53 @@
+{
+ "format": "swisp-conform-case/1",
+ "id": "dm_real_grbg",
+ "engine": "demosaic",
+ "kind": "image",
+ "title": "Real capture, GRBG, linear",
+ "description": "A real office scene (S5K3LU, GRBG) through demosaic alone (gamma 1.0, no matrix, no denoise, no shading). Sensor state as the tutorial's config_from_image.json gives it (16667 us, gain x1, balance 256/256); the capture-time values were not recorded.",
+ "stages_on": [
+  "demosaic",
+  "blc",
+  "wb",
+  "tone"
+ ],
+ "source": "real capture 1920x1080_L.raw (1920x1080, frame 0), crop 512x384 at (704,348)",
+ "width": 512,
+ "height": 384,
+ "bits": 10,
+ "pattern": "GRBG",
+ "eyes": "mono",
+ "output": "BGR8",
+ "sensor_mode": -1,
+ "shading_corner_field": 0.0,
+ "inputs": [
+  "input_l.raw16"
+ ],
+ "input_layout": "raw16_msb",
+ "sensor": [
+  {
+   "exposure_us": 16667,
+   "gain": 100,
+   "red_balance": 256,
+   "blue_balance": 256
+  }
+ ],
+ "profile": {
+  "module_profile": "",
+  "usage_profile": "",
+  "awb_calibration": "",
+  "overrides": ""
+ },
+ "isp_config": "isp_config.yaml",
+ "frames": 2,
+ "golden": {
+  "default": [
+   "golden_l.bin"
+  ]
+ },
+ "tolerance": {
+  "max_abs": 0,
+  "mean_abs": 0.0,
+  "diff_fraction": 0.0
+ }
+}

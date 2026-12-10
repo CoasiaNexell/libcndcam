@@ -1,0 +1,6 @@
+# USB (CND) 1-Node parameters. See ../README.md "Parameters" for what each one
+# does; these are just the defaults camera.launch.py loads for camera_type:=usb.
+/**:
+  ros__parameters:
+    camera_model: "cnd110"
+    serial: ""

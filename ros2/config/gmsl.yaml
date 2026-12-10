@@ -1,0 +1,16 @@
+# GMSL (CNS) 2-Node parameters, the defaults camera.launch.py loads for
+# camera_type:=gmsl. Both nodes read this file; each declares only the keys it
+# uses. See ../README.md "Parameters". left_serial, right_serial, model_dir,
+# engine_table and gpu_rectify are not here: camera.launch.py always
+# sets them from its launch arguments.
+/**:
+  ros__parameters:
+    camera_model: "cns100"
+    module_profile: ""
+    # stereo_depth_node: "nsdnet" picks its TensorRT engine from model_dir (the
+    # launch argument) by baseline and rectified size, or uses model_path when
+    # set; nsdnet with neither fails at startup.
+    depth_backend: "nsdnet"
+    model_path: ""
+    min_disparity: 0
+    num_disparities: 128

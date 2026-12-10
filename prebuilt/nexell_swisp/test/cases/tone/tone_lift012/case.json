@@ -1,0 +1,53 @@
+{
+ "format": "swisp-conform-case/1",
+ "id": "tone_lift012",
+ "engine": "tone",
+ "kind": "image",
+ "title": "Tone: sRGB with lift 0.12 (the top of [0, 0.12])",
+ "description": "Grey, R, G, B linear ramps and a 12-stop log ramp through sRGB with lift 0.12 (the top of [0, 0.12]).",
+ "stages_on": [
+  "demosaic",
+  "blc",
+  "wb",
+  "tone"
+ ],
+ "source": "synthetic: linear and log ramps",
+ "width": 512,
+ "height": 128,
+ "bits": 10,
+ "pattern": "RGGB",
+ "eyes": "mono",
+ "output": "BGR8",
+ "sensor_mode": -1,
+ "shading_corner_field": 0.0,
+ "inputs": [
+  "input_l.raw16"
+ ],
+ "input_layout": "raw16_msb",
+ "sensor": [
+  {
+   "exposure_us": 16667,
+   "gain": 100,
+   "red_balance": 256,
+   "blue_balance": 256
+  }
+ ],
+ "profile": {
+  "module_profile": "",
+  "usage_profile": "",
+  "awb_calibration": "",
+  "overrides": ""
+ },
+ "isp_config": "isp_config.yaml",
+ "frames": 2,
+ "golden": {
+  "default": [
+   "golden_l.bin"
+  ]
+ },
+ "tolerance": {
+  "max_abs": 0,
+  "mean_abs": 0.0,
+  "diff_fraction": 0.0
+ }
+}

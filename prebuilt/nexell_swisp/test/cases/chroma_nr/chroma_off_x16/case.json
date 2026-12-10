@@ -1,0 +1,54 @@
+{
+ "format": "swisp-conform-case/1",
+ "id": "chroma_off_x16",
+ "engine": "chroma_nr",
+ "kind": "image",
+ "title": "Chroma denoise off",
+ "description": "Dim real scene (S5K3LU, GBRG, 32 ms); same 512x384 region at each gain. Chroma denoise off (control); sRGB, matrix at the D65 point, no luma denoise. Balance 584/377 is given so the matrix is the D65 one; the raw itself is unbalanced, so the colours are off, the same on every board.",
+ "stages_on": [
+  "demosaic",
+  "blc",
+  "wb",
+  "ccm",
+  "tone"
+ ],
+ "source": "real capture 1920x1440_a16_d1_e32000.raw (1920x1440, frame 0), crop 512x384 at (504,628)",
+ "width": 512,
+ "height": 384,
+ "bits": 10,
+ "pattern": "GBRG",
+ "eyes": "mono",
+ "output": "BGR8",
+ "sensor_mode": -1,
+ "shading_corner_field": 0.0,
+ "inputs": [
+  "input_l.raw16"
+ ],
+ "input_layout": "raw16_msb",
+ "sensor": [
+  {
+   "exposure_us": 32000,
+   "gain": 1600,
+   "red_balance": 584,
+   "blue_balance": 377
+  }
+ ],
+ "profile": {
+  "module_profile": "",
+  "usage_profile": "",
+  "awb_calibration": "",
+  "overrides": ""
+ },
+ "isp_config": "isp_config.yaml",
+ "frames": 2,
+ "golden": {
+  "default": [
+   "golden_l.bin"
+  ]
+ },
+ "tolerance": {
+  "max_abs": 0,
+  "mean_abs": 0.0,
+  "diff_fraction": 0.0
+ }
+}

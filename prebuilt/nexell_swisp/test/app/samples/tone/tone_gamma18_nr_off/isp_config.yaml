@@ -1,0 +1,5 @@
+%YAML:1.0
+isp_config:
+  tone: { curve: gamma, gamma: 1.8, contrast: 0.5, lift: 0.05 }
+  chroma_nr: { enabled: off }
+  luma_nr: { enabled: off }

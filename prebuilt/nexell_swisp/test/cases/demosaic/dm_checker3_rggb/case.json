@@ -1,0 +1,53 @@
+{
+ "format": "swisp-conform-case/1",
+ "id": "dm_checker3_rggb",
+ "engine": "demosaic",
+ "kind": "image",
+ "title": "3-pixel grey checkerboard, RGGB",
+ "description": "Grey squares 3 px wide (odd, so their edges fall on every CFA phase): the false colour bilinear interpolation makes at edges, and the frame borders.",
+ "stages_on": [
+  "demosaic",
+  "blc",
+  "wb",
+  "tone"
+ ],
+ "source": "synthetic: grey checker 0.1/0.8, 3-px squares",
+ "width": 256,
+ "height": 192,
+ "bits": 10,
+ "pattern": "RGGB",
+ "eyes": "mono",
+ "output": "BGR8",
+ "sensor_mode": -1,
+ "shading_corner_field": 0.0,
+ "inputs": [
+  "input_l.raw16"
+ ],
+ "input_layout": "raw16_msb",
+ "sensor": [
+  {
+   "exposure_us": 16667,
+   "gain": 100,
+   "red_balance": 256,
+   "blue_balance": 256
+  }
+ ],
+ "profile": {
+  "module_profile": "",
+  "usage_profile": "",
+  "awb_calibration": "",
+  "overrides": ""
+ },
+ "isp_config": "isp_config.yaml",
+ "frames": 2,
+ "golden": {
+  "default": [
+   "golden_l.bin"
+  ]
+ },
+ "tolerance": {
+  "max_abs": 0,
+  "mean_abs": 0.0,
+  "diff_fraction": 0.0
+ }
+}
