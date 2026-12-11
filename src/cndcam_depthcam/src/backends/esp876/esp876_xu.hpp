@@ -155,6 +155,17 @@ public:
     bool writeSensorRegister(int port, std::uint8_t slave, std::uint16_t address,
                              std::uint16_t value) const;
 
+    // Any other device on a sensor port's I2C bus -- an EEPROM, a temperature
+    // sensor -- through the same pass-through, with the register address and
+    // the data each 8 or 16 bits wide as that device wants. `port` and `slave`
+    // are as above. An 8-bit value comes back in the low byte.
+    //
+    // A device that is not there is not an error here: the read still
+    // succeeds, with every data bit set (0xFF, 0xFFFF), and no status bit says
+    // otherwise. A caller looking for a device compares against that.
+    bool readI2c(int port, std::uint8_t slave, std::uint16_t address, bool address16,
+                 bool data16, std::uint16_t& value) const;
+
     // Enable the hardware post-process block. It is not on by default and is
     // stated to matter for depth quality, so the backend writes it after
     // STREAMON -- starting the stream reinitialises it.

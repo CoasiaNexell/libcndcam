@@ -521,6 +521,7 @@ Capabilities of CND cameras.
 | class [IDepthDeviceControl](#24112-class-idepthdevicecontrol) | Power line frequency |
 | [SparseParam, SparseParamInfo, ISparseModeControl](#24113-sparseparam-sparseparaminfo-isparsemodecontrol) | Sparse depth parameters and controls |
 | class [IChipCorrectionStore](#24114-class-ichipcorrectionstore) | Persistent chip recalibration |
+| class [IDeviceTemperature](#24115-class-idevicetemperature) | Board temperature of the module |
 
 ---
 
@@ -1027,6 +1028,35 @@ The change persists across stream restarts and hosts. Restoring the original req
 the backup or the vendor calibration tool. Corrections beyond the allowed drift
 (3 degrees or 5% scale) are rejected. False means no write or a failed write/rollback;
 inspect why, including whether rollback failed.
+
+##### 2.4.1.15 class IDeviceTemperature
+
+The temperature the camera measures on its own board, for watching the module warm up: depth and calibration
+drift with heat. Obtain it with camera->as&lt;IDeviceTemperature>() or source->as&lt;IDeviceTemperature>().
+
+A CND camera opened over its XU transport offers it on both faces, [IDepthCamera](#221-class-idepthcamera) and
+[IStereoRawSource](#231-class-istereorawsource). Other cameras return nullptr.
+
+###### readTemperature
+
+<pre><code>virtual bool readTemperature(double&amp; celsius);</code></pre>
+
+Reads the temperature now, in degrees Celsius, in 0.125 °C steps. The sensor converts every 100 ms, so reading
+more often than that returns the same value.
+
+Works whenever the device is open, before the first grab as well. Each call is one short exchange over the
+control channel, so poll it about once a second rather than every frame. Calls may come from different threads,
+but not while the device closes or changes mode.
+
+- **celsius:** receives the temperature.
+- **Returns:** false when the device is not open or the sensor did not answer.
+
+```cpp
+if (auto* t = cam->as<cndcam::IDeviceTemperature>()) {
+    double c = 0.0;
+    if (t->readTemperature(c)) std::printf("module %.1f C\n", c);
+}
+```
 
 #### 2.4.2 stereo_capabilities.hpp
 

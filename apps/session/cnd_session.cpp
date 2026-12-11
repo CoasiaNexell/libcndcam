@@ -254,6 +254,9 @@ std::string windowTitle(const cndcam::UsbDeviceCandidate& candidate) {
 // cannot say this.
 struct SensorReading {
     std::vector<cndcam::SensorExposure> sensors;  // in the device's order
+    // The module's board temperature (IDeviceTemperature), when it offers one.
+    bool   temperature_valid = false;
+    double temperature_c = 0.0;
 };
 
 // From whichever face is open. Only the thread that grabs may call this: the
@@ -272,6 +275,8 @@ SensorReading readSensors(Source& src) {
             r.sensors.push_back(e);
         }
     }
+    if (auto* t = src.template as<cndcam::IDeviceTemperature>())
+        r.temperature_valid = t->readTemperature(r.temperature_c);
     return r;
 }
 
@@ -322,7 +327,8 @@ std::vector<cndcam::viewer::InfoSection> infoPanel(bool have_stream,
                                                    const FrameRate& sensor_rate,
                                                    const logstrip::RateHz& rate,
                                                    bool viewer_mb_valid, double viewer_mb,
-                                                   const logstrip::ProcessorLoad& load) {
+                                                   const logstrip::ProcessorLoad& load,
+                                                   bool temperature_valid, double temperature_c) {
     using cndcam::viewer::InfoRow;
     using logstrip::infoValue;
     std::string resolution = "-";
@@ -336,6 +342,7 @@ std::vector<cndcam::viewer::InfoSection> infoPanel(bool have_stream,
          {{"FPS", infoValue(sensor_rate.fps >= 0.0, sensor_rate.fps, "fps"), {}},
           {"Resolution", resolution, {}},
           {"Pixel Format", pixel_format, {}}}},
+        {"Temperature", {{"Module", infoValue(temperature_valid, temperature_c, "C"), {}}}},
         {"Performance",
          {{"Framerate", infoValue(rate.primed(), rate.primed() ? rate.hz() : 0.0, "fps"), {}}}},
         {"Memory Usage", {{"Viewer", infoValue(viewer_mb_valid, viewer_mb, "MB"), {}}}},
@@ -1164,8 +1171,16 @@ SessionEnd runCndSession(SessionContext& ctx) {
                           : raw ? raw->as<cndcam::IStereoStreamInfo>() : nullptr;
         const bool have_stream = streaming && stream_info && stream_info->streamInfo(stream);
         load.sample();
+        bool temperature_valid = false;
+        double temperature_c = 0.0;
+        {
+            std::lock_guard<std::mutex> lock(sensor_mutex);
+            temperature_valid = sensor_reading.temperature_valid;
+            temperature_c = sensor_reading.temperature_c;
+        }
         auto sections = infoPanel(have_stream, stream, sensor_rate, show_rate,
-                                  viewer_mb_valid, viewer_mb, load);
+                                  viewer_mb_valid, viewer_mb, load,
+                                  temperature_valid, temperature_c);
         viewer.setPreviewPanel(sections);
         viewer.setView2DPanel(std::move(sections));
     };

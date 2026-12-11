@@ -369,6 +369,23 @@ public:
     virtual bool getSerialNumber(char* /*buf*/, std::size_t /*size*/) { return false; }
 };
 
+// The temperature a device measures on its own board, for a caller watching
+// for heat: depth and calibration drift as the module warms.
+//
+// Offered by a CND camera opened over its XU transport. The module's sensor
+// reads in 0.125 degC steps and is reachable whenever the device is open,
+// streaming or not. Each read is one short exchange over the control channel;
+// calls may come from different threads, but not while the device closes or
+// changes mode.
+class IDeviceTemperature {
+public:
+    static constexpr std::string_view kId = "cndcam.DeviceTemperature";
+    virtual ~IDeviceTemperature() = default;
+    // Degrees Celsius. False when the device is not open or the sensor did not
+    // answer.
+    virtual bool readTemperature(double& /*celsius*/) { return false; }
+};
+
 // Depth-sensor-specific option control.
 class IDepthDeviceControl {
 public:

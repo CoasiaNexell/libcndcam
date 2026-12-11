@@ -3199,8 +3199,42 @@ bool writeS5k3luExposure(const esp876::XuDevice& xu, int port, int fps, double m
     const auto coarse = static_cast<std::uint16_t>(std::clamp<long>(lines, lo, hi));
     return xu.writeSensorRegister(port, kS5k3luSlave, kS5k3luRegCoarse, coarse);
 }
+
+// The module's board temperature sensor: an NXP PCT2075TP (LM75-compatible),
+// on sensor port 0's I2C bus at 7-bit address 0x48 (A2..A0 low). Used at its
+// power-on configuration -- normal mode, a conversion every 100 ms -- so
+// nothing is written to it. MEASURED on a CND110: the temperature register
+// tracked the module (26.7 .. 36.5 degC) and Tos/Thyst read the part's
+// defaults, 80 and 75 degC. Nothing answers at 0x48 on port 1.
+constexpr int           kTempSensorPort  = 0;
+constexpr std::uint8_t  kTempSensorSlave = 0x90;   // 0x48 << 1
+constexpr std::uint16_t kTempSensorRegTemp = 0x00;
+
+// Degrees Celsius. The register is a two's-complement value with the whole
+// degrees in its high byte, so /256 holds for the 9- and 11-bit LM75 parts
+// alike. False also when no sensor answered (every bit set; see
+// XuDevice::readI2c).
+bool readModuleTemperature(const esp876::XuDevice& xu, double& celsius) {
+    std::uint16_t raw = 0;
+    if (!xu.readI2c(kTempSensorPort, kTempSensorSlave, kTempSensorRegTemp,
+                    /*address16=*/false, /*data16=*/true, raw))
+        return false;
+    if (raw == 0xFFFF) return false;
+    celsius = static_cast<std::int16_t>(raw) / 256.0;
+    return true;
+}
 }  // namespace
 #endif
+
+bool CndUsbAdapter::readTemperature(double& celsius) {
+#if defined(__linux__) || defined(_WIN32)
+    if (!xu_ || !xu_->open_flag) return false;
+    return readModuleTemperature(xu_->xu, celsius);
+#else
+    (void)celsius;
+    return false;
+#endif
+}
 
 int CndUsbAdapter::sensorCount() {
 #if defined(__linux__) || defined(_WIN32)
@@ -3729,6 +3763,7 @@ void* CndUsbAdapter::queryCapability(std::string_view id) {
         if (id == ISensorExposureControl::kId) return static_cast<ISensorExposureControl*>(this);
         if (id == IStereoStreamInfo::kId) return static_cast<IStereoStreamInfo*>(this);
         if (id == IDeviceInfo::kId) return static_cast<IDeviceInfo*>(this);
+        if (id == IDeviceTemperature::kId) return static_cast<IDeviceTemperature*>(this);
         if (id == IChipRectification::kId) return static_cast<IChipRectification*>(this);
         if (id == IChipCorrectionStore::kId) return static_cast<IChipCorrectionStore*>(this);
         return nullptr;
@@ -4736,7 +4771,13 @@ void* CndUsbStereoSource::queryCapability(std::string_view id) {
     if (id == IWhiteBalanceControl::kId) return static_cast<IWhiteBalanceControl*>(this);
     if (id == IStereoStreamInfo::kId) return static_cast<IStereoStreamInfo*>(this);
     if (id == IDeviceInfo::kId) return static_cast<IDeviceInfo*>(this);
+    if (id == IDeviceTemperature::kId) return static_cast<IDeviceTemperature*>(this);
     return nullptr;
+}
+
+bool CndUsbStereoSource::readTemperature(double& celsius) {
+    if (!impl_->open_flag) return false;
+    return readModuleTemperature(impl_->xu, celsius);
 }
 
 namespace {

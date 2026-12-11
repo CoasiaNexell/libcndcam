@@ -40,6 +40,7 @@ namespace cndcam {
 //          ISparseModeControl       the chip's sparse mode, on top of those too,
 //                                   when the layout module knows it
 //          IDeviceInfo              firmware build, from the module's string table
+//          IDeviceTemperature       the module's board temperature sensor
 //      The camera controls here are plain V4L2 -- VIDIOC_QUERYCTRL, G_CTRL,
 //      S_CTRL on the node -- and only the depth-format register and the flash
 //      go through the Extension Unit. So what a module offers is whatever it
@@ -82,6 +83,7 @@ class CndUsbAdapter final : public IDepthCamera,
                           public ISensorExposureControl,
                           public IStereoStreamInfo,
                           public IDeviceInfo,
+                          public IDeviceTemperature,
                           public IChipRectification,
                           public IChipCorrectionStore {
 public:
@@ -166,6 +168,9 @@ public:
     // --- IDeviceInfo ---
     bool getFirmwareVersion(char* buf, std::size_t size) override;
     bool getSerialNumber(char* buf, std::size_t size) override;   // XU transport only
+
+    // --- IDeviceTemperature (XU transport only) ---
+    bool readTemperature(double& celsius) override;
 
     // --- IChipRectification (XU transport, rectified modes) ---
     bool chipRectifyParams(StereoRectifyParams& out) override;
@@ -277,7 +282,8 @@ class CndUsbStereoSource final : public IStereoRawSource,
                                  public IExposureControl,
                                  public IWhiteBalanceControl,
                                  public IStereoStreamInfo,
-                                 public IDeviceInfo {
+                                 public IDeviceInfo,
+                                 public IDeviceTemperature {
 public:
     CndUsbStereoSource();
     ~CndUsbStereoSource() override;
@@ -337,6 +343,9 @@ public:
     // --- IDeviceInfo: read at open (XU transport only) ---
     bool getFirmwareVersion(char* buf, std::size_t size) override;
     bool getSerialNumber(char* buf, std::size_t size) override;
+
+    // --- IDeviceTemperature: the same device, so the same sensor ---
+    bool readTemperature(double& celsius) override;
 
 private:
     Status last_status_ = Status::Ok();

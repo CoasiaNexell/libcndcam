@@ -443,6 +443,19 @@ flowchart TB
 capability 는 실제로 되는 것만 답한다(§6.3). 노출·화이트밸런스·power line 은 일반 V4L2 컨트롤이라
 장치가 `VIDIOC_QUERYCTRL` 에 답하는 것만 쓸 수 있다. depth 출력 형식 레지스터와 플래시만 Extension Unit 을 거친다.
 
+모듈 보드 온도(`IDeviceTemperature`)는 Extension Unit 의 I2C 통과 경로로 읽는다. 계층은 센서 노출 읽기와 같다.
+
+| 계층 | 파일 | 하는 일 |
+|---|---|---|
+| 공개 capability | `include/cndcam/depth_capabilities.hpp` | `IDeviceTemperature::readTemperature(°C)` |
+| 어댑터 | `cnd_usb_adapter.cpp` | `readModuleTemperature()`: 센서 위치(포트 0, 7-bit 0x48)와 °C 변환을 안다 |
+| 전송 | `esp876/esp876_xu.cpp` | `XuDevice::readI2c()`: 주소·데이터 폭 8/16 bit 를 고르는 범용 I2C 읽기. 무엇을 읽는지는 모른다 |
+
+센서는 NXP PCT2075TP(LM75 호환)다. 전원 인가 설정(normal, 100 ms 마다 변환)을 그대로 쓰므로 아무것도 쓰지
+않는다. Temp 레지스터는 상위 11 bit 가 2의 보수 온도(0.125 °C/LSB)라 `(int16)raw / 256` 이 곧 °C 다.
+통과 경로는 16-bit 값을 하위 바이트부터 돌려준다(`readSensorRegister` 와 같다). 응답하는 장치가 없으면 읽기
+자체는 성공하고 모든 비트가 1(0xFFFF)이므로, 그 값은 실패로 본다.
+
 depth 는 `esp876/esp876_depth.hpp` 가 Z16 millimetre 로 바꿔 `Frame::depth` 에 싣는다.
 
 | 칩 출력 | 값 | 변환 |
@@ -525,6 +538,7 @@ flowchart LR
 - `ISparseModeControl`: 칩의 sparse 모드와 그 파라미터
 - `IChipRectification`, `IChipCorrectionStore`: 칩이 쓰는 rectification 과 보정값 저장
 - `IDeviceInfo`: 펌웨어 버전 등 장치 정보
+- `IDeviceTemperature`: 모듈 보드 온도
 
 `CndUsbAdapter` 는 XU 전송으로 열렸을 때 이 전부를 답한다(`ISparseModeControl` 은 칩 레이아웃이 그 모드를 알 때만).
 

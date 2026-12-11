@@ -503,12 +503,43 @@ constexpr int          kSensorPayload   = 6;
 constexpr std::uint8_t kSensorWriteFlag = 0x07;
 constexpr std::uint8_t kSensorReadBit   = 0x80;
 constexpr std::uint8_t kSensorPortBit   = 0x08;
+// The parts of kSensorWriteFlag: always set, 16-bit address, 16-bit data.
+constexpr std::uint8_t kI2cBaseFlag     = 0x01;
+constexpr std::uint8_t kI2cAddress16Bit = 0x02;
+constexpr std::uint8_t kI2cData16Bit    = 0x04;
 
 std::uint8_t sensorFlag(int port, bool read) {
     return static_cast<std::uint8_t>(kSensorWriteFlag | (read ? kSensorReadBit : 0) |
                                      (port ? kSensorPortBit : 0));
 }
 }  // namespace
+
+bool XuDevice::readI2c(int port, std::uint8_t slave, std::uint16_t address, bool address16,
+                       bool data16, std::uint16_t& value) const {
+    if (port != 0 && port != 1) {
+        last_errno_ = EINVAL;
+        return false;
+    }
+    std::uint8_t p[kSensorPayload] = {};
+    p[0] = static_cast<std::uint8_t>(kI2cBaseFlag | kSensorReadBit |
+                                     (address16 ? kI2cAddress16Bit : 0) |
+                                     (data16 ? kI2cData16Bit : 0) |
+                                     (port ? kSensorPortBit : 0));
+    p[1] = slave;
+    if (address16) {
+        p[2] = static_cast<std::uint8_t>(address >> 8);
+        p[3] = static_cast<std::uint8_t>(address & 0xFF);
+    } else {
+        p[2] = static_cast<std::uint8_t>(address & 0xFF);
+    }
+    std::uint8_t r[kSensorPayload] = {};
+    std::lock_guard<std::mutex> lock(transfer_mutex_);
+    if (!setCur(kSensorSelector, p, kSensorPayload)) return false;
+    if (!getCur(kSensorSelector, r, kSensorPayload)) return false;
+    // Low byte first, as readSensorRegister takes it.
+    value = data16 ? static_cast<std::uint16_t>(r[1] | (r[2] << 8)) : r[1];
+    return true;
+}
 
 bool XuDevice::readSensorRegister(int port, std::uint8_t slave, std::uint16_t address,
                                   std::uint16_t& value) const {

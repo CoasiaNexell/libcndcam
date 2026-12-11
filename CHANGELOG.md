@@ -21,6 +21,12 @@ How to write an entry:
 
 ## [Unreleased]
 
+### Added
+
+- CND110: the module's board temperature can be read in degrees Celsius (`IDeviceTemperature::readTemperature()`),
+  from both `IDepthCamera` and `IStereoRawSource`.
+- cndcam-viewer: the CND session's Log shows the module temperature under `[Temperature]`, refreshed once a second.
+
 ## [1.0.0] - 2026-12-10
 
 **Requires:** Jetson: Nexell SW ISP (`libnexell-swisp`) 0.10.x, the `+jp6` package on JetPack 6.2.1
