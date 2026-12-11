@@ -29,6 +29,8 @@ struct CloudBuildSettings {
 
 // Projection, orbit, and color settings used by the raster.
 struct CloudView {
+    bool surface_mesh = true;
+    float surface_depth_edge_m = 0.05f;
     float foc_x = 600.0f, foc_y = 600.0f;
     float ccx = 320.0f, ccy = 240.0f;   // Pan included.
     bool optical = true;                // Unrotated: points are drawn as the camera saw them.

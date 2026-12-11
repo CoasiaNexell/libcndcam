@@ -2,6 +2,7 @@
 // Copyright (c) 2026 CoAsia Nexell Co., Ltd.
 #include "cndcam/logging.hpp"
 #include "cndcam/image_viewer.hpp"
+#include "cloud_surface.hpp"
 #include "disparity_chain.hpp"   // Depth post-processing through cndcam_depthfilter, in disparity.
 
 #include <opencv2/core.hpp>
@@ -424,6 +425,7 @@ struct ImageViewer::Impl {
     // 3D view state, owned by the main thread.
     std::vector<Point3D> cloud_;
     float center_x = 0, center_y = 0, center_z = 1.5f; // Current orbit pivot.
+    bool orbit_pivot_set_ = false; // Render thread, shared by host and CUDA clouds.
     bool  view_dirty_ = true; // Rerasterize only when the cloud/view changes to avoid stutter.
     // rasterCloud projection: camera intrinsics scaled to the canvas size and updated in spinOnce.
     float cloud_raster_fx_  = 600.0f;
@@ -431,6 +433,8 @@ struct ImageViewer::Impl {
     float cloud_raster_ccx_ = 320.0f;
     float cloud_raster_ccy_ = 240.0f;
     float pitch_ = -0.17453293f, yaw_ = -0.26179939f, zoom_ = 1.0f;
+    bool surface_mesh_ = true;
+    float surface_depth_edge_m_ = 0.05f;
     float pan_offset_x_ = 0.0f, pan_offset_y_ = 0.0f;  // In canvas pixels.
     int   cloud_color_mode_ = 1;  // 0=Color Texture, 1=Depth Gradient
     int   stereo_color_mode_ = 0;
@@ -506,7 +510,6 @@ struct ImageViewer::Impl {
     detail::CudaFilters* cuda_filters_3d_ = nullptr;
     detail::CudaCloud* cuda_cloud_ = nullptr;
     detail::CudaGlTexture* cloud_cuda_gl_ = nullptr;
-    bool device_centroid_init_ = false;   // As wcentroid_init_, for the device path.
     bool cloud_cuda_warned_ = false;
 
     detail::ColorFilterSettings color3DFilterSettings() const {
@@ -1610,6 +1613,15 @@ struct ImageViewer::Impl {
         filt_3d_color_decimation_ = false; filt_3d_color_decimation_magnitude_ = 2;
     }
 
+    void setInitialOrbitPivot(float x, float y, float z) {
+        if (orbit_pivot_set_ || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
+            return;
+        center_x = x;
+        center_y = y;
+        center_z = z;
+        orbit_pivot_set_ = true;
+    }
+
     void reset3DView() {
         pitch_ = -0.17453293f;
         yaw_ = -0.26179939f;
@@ -1617,9 +1629,7 @@ struct ImageViewer::Impl {
         pan_offset_x_ = 0.0f;
         pan_offset_y_ = 0.0f;
         wcentroid_init_ = false;
-#if defined(CNDCAM_IMAGEVIEWER_CUDA_GL)
-        device_centroid_init_ = false;
-#endif
+        orbit_pivot_set_ = false;
         pause_3d_ = false;
         view_dirty_ = true;
     }
@@ -2037,7 +2047,7 @@ struct ImageViewer::Impl {
             pg = static_cast<uint8_t>(pg * shade);
             pb = static_cast<uint8_t>(pb * shade);
 
-            // 2x2 point raster and nearest-Z test.
+            // Fixed 2x2 points; nearest-Z resolves overlapping surfaces.
             for (int yy = std::max(0, py - 1); yy < std::min(h, py + 1); ++yy) {
                 for (int xx = std::max(0, px - 1); xx < std::min(w, px + 1); ++xx) {
                     const size_t idx = static_cast<size_t>(yy) * w + xx;
@@ -2051,11 +2061,69 @@ struct ImageViewer::Impl {
             }
         }
 
+        rasterSurface();
+
         // The old screen-neighbor approximate diffuse pass is gone. buildCloudInto
         // now precomputes real depth normals and the raster loop applies view-space Lambert lighting directly.
 
         // The measurement overlay is drawn over the image by drawMeasureOverlay(),
         // the same for this canvas and for one rasterised on the device.
+    }
+
+    // Join only adjacent camera samples; missing/filtered samples leave holes.
+    void rasterSurface() {
+        if (!surface_mesh_ || !stereo_cloud_ || cloud_.empty()) return;
+        const int w = canvas_.cols, h = canvas_.rows;
+        const int cols = (w + kCloudDownsampleStep-1) / kCloudDownsampleStep;
+        const int rows = (h + kCloudDownsampleStep-1) / kCloudDownsampleStep;
+        if (cols < 2 || rows < 2) return;
+        std::vector<int> grid(static_cast<size_t>(cols)*rows, -1);
+        std::vector<detail::SurfaceVertex> vertices(cloud_.size());
+        float fx, fy, cx, cy;
+        cloudProjection(fx, fy, cx, cy);
+        const float cp=std::cos(pitch_), sp=std::sin(pitch_);
+        const float cr=std::cos(yaw_), sr=std::sin(yaw_);
+        for (size_t i=0; i<cloud_.size(); ++i) {
+            const auto& p=cloud_[i]; auto& v=vertices[i];
+            v.x=p.x; v.y=p.y; v.z=p.z;
+            const float X=p.x-center_x, Y=p.y-center_y, Z=p.z-center_z;
+            const float rx=cr*X+sr*Z, rz=-sr*X+cr*Z;
+            const float vx=rx+center_x, vy=cp*Y-sp*rz+center_y;
+            v.vz=sp*Y+cp*rz+center_z;
+            if (v.vz <= 0.01f) { v.vz=0; continue; }
+            v.u=fx*vx/v.vz+cx; v.v=fy*vy/v.vz+cy;
+            const bool depth=stereo_color_mode_==1 || !cloud_has_texture_;
+            const float fog=1.0f-0.35f*std::clamp((p.z-kStereoMinDepth)/(kStereoMaxDepth-kStereoMinDepth),0.0f,1.0f);
+            v.r=(depth ? p.depth_rgb[0] : p.r)*fog;
+            v.g=(depth ? p.depth_rgb[1] : p.g)*fog;
+            v.b=(depth ? p.depth_rgb[2] : p.b)*fog;
+            const int gx=static_cast<int>(std::lround((cloud_raster_fx_*p.x/p.z+cloud_raster_ccx_)/kCloudDownsampleStep));
+            const int gy=static_cast<int>(std::lround((cloud_raster_fy_*p.y/p.z+cloud_raster_ccy_)/kCloudDownsampleStep));
+            if (gx>=0 && gx<cols && gy>=0 && gy<rows && grid[gy*cols+gx]<0)
+                grid[gy*cols+gx]=static_cast<int>(i);
+        }
+        const int triangles=2*(cols-1)*(rows-1);
+        for (int t=0; t<triangles; ++t) {
+            int ia,ib,ic;
+            if (!detail::surfaceIndices(grid.data(),cols,rows,t,ia,ib,ic)) continue;
+            const auto& a=vertices[ia]; const auto& b=vertices[ib]; const auto& c=vertices[ic];
+            if (!detail::continuousSurface(a,b,c,surface_depth_edge_m_)) continue;
+            const int x0=static_cast<int>(std::floor(std::clamp(std::min({a.u,b.u,c.u}),0.0f,float(w-1))));
+            const int x1=static_cast<int>(std::ceil(std::clamp(std::max({a.u,b.u,c.u}),0.0f,float(w-1))));
+            const int y0=static_cast<int>(std::floor(std::clamp(std::min({a.v,b.v,c.v}),0.0f,float(h-1))));
+            const int y1=static_cast<int>(std::ceil(std::clamp(std::max({a.v,b.v,c.v}),0.0f,float(h-1))));
+            for (int y=y0; y<=y1; ++y) for (int x=x0; x<=x1; ++x) {
+                float wa,wb,wc,z;
+                if (!detail::surfaceWeights(a,b,c,x+0.5f,y+0.5f,wa,wb,wc,z)) continue;
+                const size_t i=static_cast<size_t>(y)*w+x;
+                if (z>=zbuf_[i]) continue;
+                zbuf_[i]=z;
+                distbuf_[i]=wa*a.z+wb*b.z+wc*c.z;
+                xbuf_[i]=wa*a.x+wb*b.x+wc*c.x; ybuf_[i]=wa*a.y+wb*b.y+wc*c.y;
+                canvas_.at<cv::Vec3b>(y,x)={static_cast<uint8_t>(wa*a.b+wb*b.b+wc*c.b),
+                    static_cast<uint8_t>(wa*a.g+wb*b.g+wc*c.g), static_cast<uint8_t>(wa*a.r+wb*b.r+wc*c.r)};
+            }
+        }
     }
 
     // The canvas the 3D view shows, wherever it was rasterised.
@@ -2159,7 +2227,7 @@ struct ImageViewer::Impl {
 
 #if defined(CNDCAM_IMAGEVIEWER_CUDA_GL)
     // Build the Z16 cloud on the GL thread from device buffers.
-    // Apply the same point filters and per-frame orbit pivot to every source.
+    // Apply the same point filters and fixed orbit pivot to every source.
     void buildDeviceCloud(const Frame& f) {
         const CudaImageBuffer& source = f.cuda_depth;
         if (source.empty() || !cuda_cloud_) return;
@@ -2209,12 +2277,9 @@ struct ImageViewer::Impl {
             }
             return;
         }
-        // Orbit around the centroid of this frame's filtered points.
-        if (count > 0) {
-            center_x = static_cast<float>(sum[0] / count);
-            center_y = static_cast<float>(sum[1] / count);
-            center_z = static_cast<float>(sum[2] / count);
-        }
+        if (!orbit_pivot_set_ && count > 0)
+            setInitialOrbitPivot(static_cast<float>(sum[0] / count),
+                static_cast<float>(sum[1] / count), static_cast<float>(sum[2] / count));
         cloud_on_device_ = true;
         stereo_cloud_ = true;
         cloud_has_texture_ = !color.empty() && color.format == PixelFormat::BGR8;
@@ -2239,6 +2304,8 @@ struct ImageViewer::Impl {
         v.cos_yaw = std::cos(yaw_);     v.sin_yaw = std::sin(yaw_);
         v.center_x = center_x; v.center_y = center_y; v.center_z = center_z;
         v.stereo = stereo_cloud_;
+        v.surface_mesh = surface_mesh_;
+        v.surface_depth_edge_m = surface_depth_edge_m_;
         v.dz_min = stereo_cloud_ ? kStereoMinDepth : 0.3f;
         v.dz_range = stereo_cloud_ ? kStereoMaxDepth - kStereoMinDepth :
             std::max(static_cast<float>(depth_max_m_.load()) - v.dz_min, 0.1f);
@@ -2904,8 +2971,9 @@ bool ImageViewer::spinOnce() {
             impl_->cloud_.swap(cl);
             impl_->stereo_cloud_ = stereo;
             impl_->cloud_has_texture_ = texture;
-            impl_->center_x = cx; impl_->center_y = cy; impl_->center_z = cz;
             impl_->have_cloud = !impl_->cloud_.empty();
+            if (impl_->have_cloud)
+                impl_->setInitialOrbitPivot(cx, cy, cz);
             impl_->view_dirty_ = true;
         }
     }
@@ -3279,6 +3347,9 @@ bool ImageViewer::spinOnce() {
         // Visible text names the view the sliders act on; the ## id stays fixed
         // so the tree keeps its open/closed state across view switches.
         if (is_3d && impl_->stereo_cloud_ && ImGui::CollapsingHeader("Point Cloud Filters")) {
+            if (ImGui::Checkbox("Surface triangles", &impl_->surface_mesh_)) impl_->view_dirty_ = true;
+            if (impl_->surface_mesh_ && ImGui::SliderFloat("Max depth edge (m)",
+                    &impl_->surface_depth_edge_m_, 0.005f, 0.3f, "%.3f")) impl_->view_dirty_ = true;
             int neighbors = impl_->stereo_outlier_neighbors_.load();
             if (ImGui::SliderInt("Neighbors within 6 cm", &neighbors, 0, 16))
                 impl_->stereo_outlier_neighbors_.store(neighbors);

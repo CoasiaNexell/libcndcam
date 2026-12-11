@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 CoAsia Nexell Co., Ltd.
 #include "cuda_point_cloud.hpp"
+#include "cloud_surface.hpp"
 
 #include <cuda_runtime.h>
 
@@ -336,14 +337,14 @@ __global__ void projectCloud(const CloudPoint* points, int n, CloudView w, int w
         (static_cast<unsigned long long>(__float_as_uint(vz)) << 32) | static_cast<unsigned int>(i);
     proj[i].index = py * width + px;
     proj[i].key = key;
-    for (int yy = max(0, py - int(w.stereo)); yy <= py; ++yy)
-        for (int xx = max(0, px - int(w.stereo)); xx <= px; ++xx)
+    for (int yy = max(0, py - int(w.stereo)); yy < min(height, py + 1); ++yy)
+        for (int xx = max(0, px - int(w.stereo)); xx < min(width, px + 1); ++xx)
             atomicMin(zkey + yy * width + xx, key);
 }
 
 // Second pass: the winner of each pixel draws itself, shaded as rasterCloud()
 // shades it, and leaves what the hover readout and the pick need.
-__global__ void shadeCloud(const CloudPoint* points, int n, CloudView w, int width, const Projection* proj,
+__global__ void shadeCloud(const CloudPoint* points, int n, CloudView w, int width, int height, const Projection* proj,
                            const unsigned long long* zkey, uint8_t* canvas,
                            float* dist, float* xs, float* ys) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -376,8 +377,8 @@ __global__ void shadeCloud(const CloudPoint* points, int n, CloudView w, int wid
         shade *= fmaxf(kAmbient, nvx * lx + nvy * ly + nvz * lz);
     }
     const int px = pr.index % width, py = pr.index / width;
-    for (int yy = max(0, py - int(w.stereo)); yy <= py; ++yy) {
-        for (int xx = max(0, px - int(w.stereo)); xx <= px; ++xx) {
+    for (int yy = max(0, py - int(w.stereo)); yy < min(height, py + 1); ++yy) {
+        for (int xx = max(0, px - int(w.stereo)); xx < min(width, px + 1); ++xx) {
             const int index = yy * width + xx;
             if (zkey[index] != pr.key) continue;
             uint8_t* out = canvas + static_cast<std::size_t>(index) * 3;
@@ -391,9 +392,81 @@ __global__ void shadeCloud(const CloudPoint* points, int n, CloudView w, int wid
     }
 }
 
+// Recreate camera-grid adjacency after filtering, including optional voxel reduction.
+// A removed sample is never bridged by searching farther-away cells.
+__global__ void surfaceVertices(const CloudPoint* points, int n, CloudBuildSettings build,
+        CloudView view, int cols, int rows, SurfaceVertex* vertices, int* grid) {
+    const int i=blockIdx.x*blockDim.x+threadIdx.x;
+    if (i>=n) return;
+    vertices[i]=SurfaceVertex{};
+    const auto p=points[i];
+    if (!p.rgb.w || !(p.z>0)) return;
+    SurfaceVertex v;
+    v.x=p.x; v.y=p.y; v.z=p.z;
+    float vx,vy;
+    toView(view,p.x,p.y,p.z,vx,vy,v.vz);
+    if (v.vz<=0.01f) return;
+    v.u=view.foc_x*vx/v.vz+view.ccx; v.v=view.foc_y*vy/v.vz+view.ccy;
+    const float fog=1.0f-0.35f*fminf(fmaxf((p.z-view.dz_min)/view.dz_range,0.0f),1.0f);
+    v.r=(view.color_mode==1 ? p.depth_rgb.x : p.rgb.x)*fog;
+    v.g=(view.color_mode==1 ? p.depth_rgb.y : p.rgb.y)*fog;
+    v.b=(view.color_mode==1 ? p.depth_rgb.z : p.rgb.z)*fog;
+    vertices[i]=v;
+    const int x=static_cast<int>(roundf((build.fx*p.x/p.z+build.cx)/build.step));
+    const int y=static_cast<int>(roundf((build.fy*p.y/p.z+build.cy)/build.step));
+    if (x>=0 && x<cols && y>=0 && y<rows) atomicMin(grid+y*cols+x,i);
+}
+
+// A deterministic depth key selects one triangle per pixel before any color writes.
+__global__ void projectSurface(const SurfaceVertex* vertices, const int* grid, int cols,
+        int rows, float edge, int width, int height, unsigned long long* keys) {
+    const int t=blockIdx.x*blockDim.x+threadIdx.x;
+    if (t>=2*(cols-1)*(rows-1)) return;
+    int ia,ib,ic;
+    if (!surfaceIndices(grid,cols,rows,t,ia,ib,ic)) return;
+    const auto a=vertices[ia], b=vertices[ib], c=vertices[ic];
+    if (!continuousSurface(a,b,c,edge)) return;
+    const int x0=static_cast<int>(floorf(fminf(fmaxf(fminf(a.u,fminf(b.u,c.u)),0.0f),float(width-1))));
+    const int x1=static_cast<int>(ceilf(fminf(fmaxf(fmaxf(a.u,fmaxf(b.u,c.u)),0.0f),float(width-1))));
+    const int y0=static_cast<int>(floorf(fminf(fmaxf(fminf(a.v,fminf(b.v,c.v)),0.0f),float(height-1))));
+    const int y1=static_cast<int>(ceilf(fminf(fmaxf(fmaxf(a.v,fmaxf(b.v,c.v)),0.0f),float(height-1))));
+    for (int y=y0; y<=y1; ++y) for (int x=x0; x<=x1; ++x) {
+        float wa,wb,wc,z;
+        if (!surfaceWeights(a,b,c,x+0.5f,y+0.5f,wa,wb,wc,z)) continue;
+        const auto key=(static_cast<unsigned long long>(__float_as_uint(z))<<32) |
+            static_cast<unsigned int>(t);
+        atomicMin(keys+y*width+x,key);
+    }
+}
+
+__global__ void shadeSurface(const SurfaceVertex* vertices, const int* grid, int cols,
+        int rows, CloudView view, int width, int height, const unsigned long long* keys,
+        uint8_t* canvas, float* dist, float* xs, float* ys) {
+    const int i=blockIdx.x*blockDim.x+threadIdx.x;
+    if (i>=width*height || keys[i]==~0ULL) return;
+    int ia,ib,ic;
+    if (!surfaceIndices(grid,cols,rows,static_cast<int>(keys[i]),ia,ib,ic)) return;
+    const auto a=vertices[ia], b=vertices[ib], c=vertices[ic];
+    float wa,wb,wc,z;
+    if (!surfaceWeights(a,b,c,i%width+0.5f,i/width+0.5f,wa,wb,wc,z)) return;
+    if (dist[i]>0) {
+        float vx,vy,vz;
+        toView(view,xs[i],ys[i],dist[i],vx,vy,vz);
+        if (z>=vz) return;
+    }
+    canvas[i*3]=static_cast<uint8_t>(fminf(fmaxf(wa*a.b+wb*b.b+wc*c.b,0.0f),255.0f));
+    canvas[i*3+1]=static_cast<uint8_t>(fminf(fmaxf(wa*a.g+wb*b.g+wc*c.g,0.0f),255.0f));
+    canvas[i*3+2]=static_cast<uint8_t>(fminf(fmaxf(wa*a.r+wb*b.r+wc*c.r,0.0f),255.0f));
+    dist[i]=wa*a.z+wb*b.z+wc*c.z;
+    xs[i]=wa*a.x+wb*b.x+wc*c.x; ys[i]=wa*a.y+wb*b.y+wc*c.y;
+}
+
 } // namespace
 
 struct CudaCloud {
+    Buffer surface_vertices, surface_grid, surface_keys;
+    CloudBuildSettings build_settings;
+    int grid_cols = 0, grid_rows = 0;
     Buffer points, proj, counters;   // counters: int count, then three doubles.
     Buffer cell_keys, cell_heads, next, keep;
     int samples = 0;
@@ -405,7 +478,7 @@ CudaCloud* createCudaCloud() { return new CudaCloud; }
 
 void destroyCudaCloud(CudaCloud* c) {
     if (!c) return;
-    for (Buffer* b : {&c->points, &c->proj, &c->counters, &c->zkey, &c->canvas, &c->dist,
+    for (Buffer* b : {&c->surface_vertices, &c->surface_grid, &c->surface_keys, &c->points, &c->proj, &c->counters, &c->zkey, &c->canvas, &c->dist,
                       &c->xs, &c->ys, &c->cell_keys, &c->cell_heads, &c->next, &c->keep})
         b->release();
     delete c;
@@ -425,6 +498,8 @@ bool buildCudaCloud(CudaCloud* c, const CudaImageBuffer& depth, const CudaImageB
 
     const int samples_x = (depth.width + s.step - 1) / s.step;
     const int samples_y = (depth.height + s.step - 1) / s.step;
+    c->build_settings = s;
+    c->grid_cols = samples_x; c->grid_rows = samples_y;
     const auto samples = static_cast<std::size_t>(samples_x) * samples_y;
     if (samples > static_cast<std::size_t>(INT32_MAX) || (stereo && samples > 1000000)) return false;
     const int n = static_cast<int>(samples);
@@ -521,11 +596,33 @@ bool rasterCudaCloud(CudaCloud* c, const CloudView& view, int width, int height,
                                       c->proj.as<Projection>(),
                                       c->zkey.as<unsigned long long>());
         if (cudaGetLastError() != cudaSuccess) return false;
-        shadeCloud<<<grid, block>>>(c->points.as<CloudPoint>(), c->samples, view, width,
+        shadeCloud<<<grid, block>>>(c->points.as<CloudPoint>(), c->samples, view, width, height,
                                     c->proj.as<Projection>(), c->zkey.as<unsigned long long>(),
                                     c->canvas.as<uint8_t>(), c->dist.as<float>(),
                                     c->xs.as<float>(), c->ys.as<float>());
         if (cudaGetLastError() != cudaSuccess) return false;
+    }
+    if (view.stereo && view.surface_mesh && c->samples>0 && c->grid_cols>1 && c->grid_rows>1) {
+        const size_t cells=static_cast<size_t>(c->grid_cols)*c->grid_rows;
+        if (!c->surface_vertices.ensure(static_cast<size_t>(c->samples)*sizeof(SurfaceVertex)) ||
+            !c->surface_grid.ensure(cells*sizeof(int)) ||
+            !c->surface_keys.ensure(pixels*sizeof(unsigned long long))) return false;
+        // A positive sentinel is the empty grid slot for atomicMin; keys use UINT64_MAX.
+        if (cudaMemset(c->surface_grid.data,0x7f,cells*sizeof(int))!=cudaSuccess ||
+            cudaMemset(c->surface_keys.data,0xff,pixels*sizeof(unsigned long long))!=cudaSuccess) return false;
+        constexpr int threads=256;
+        surfaceVertices<<<(c->samples+threads-1)/threads,threads>>>(c->points.as<CloudPoint>(),c->samples,
+            c->build_settings,view,c->grid_cols,c->grid_rows,c->surface_vertices.as<SurfaceVertex>(),c->surface_grid.as<int>());
+        if (cudaGetLastError()!=cudaSuccess) return false;
+        const int triangles=2*(c->grid_cols-1)*(c->grid_rows-1);
+        projectSurface<<<(triangles+threads-1)/threads,threads>>>(c->surface_vertices.as<SurfaceVertex>(),
+            c->surface_grid.as<int>(),c->grid_cols,c->grid_rows,view.surface_depth_edge_m,width,height,
+            c->surface_keys.as<unsigned long long>());
+        if (cudaGetLastError()!=cudaSuccess) return false;
+        shadeSurface<<<(pixels+threads-1)/threads,threads>>>(c->surface_vertices.as<SurfaceVertex>(),
+            c->surface_grid.as<int>(),c->grid_cols,c->grid_rows,view,width,height,c->surface_keys.as<unsigned long long>(),
+            c->canvas.as<uint8_t>(),c->dist.as<float>(),c->xs.as<float>(),c->ys.as<float>());
+        if (cudaGetLastError()!=cudaSuccess) return false;
     }
     canvas->data = c->canvas.data;
     canvas->width = width;
@@ -556,7 +653,7 @@ std::size_t cudaCloudBytes(const CudaCloud* c, int* count) {
     std::size_t total = 0;
     int n = 0;
     if (c) {
-        for (const Buffer* b : {&c->points, &c->proj, &c->counters, &c->zkey, &c->canvas,
+        for (const Buffer* b : {&c->surface_vertices, &c->surface_grid, &c->surface_keys, &c->points, &c->proj, &c->counters, &c->zkey, &c->canvas,
                                 &c->dist, &c->xs, &c->ys, &c->cell_keys, &c->cell_heads, &c->next, &c->keep}) {
             if (!b->data) continue;
             total += b->capacity;

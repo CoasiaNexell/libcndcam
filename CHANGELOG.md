@@ -23,6 +23,11 @@ How to write an entry:
 
 ### Added
 
+- cndcam-viewer: add default-on `Surface triangles` for USB depth and GMSL stereo 3D views on
+  host and CUDA paths. Connect adjacent depth-grid samples with perspective-correct surface
+  interpolation to reduce gaps, and reject missing samples and depth discontinuities above
+  `Max depth edge (m)` (default 0.05 m).
+
 - CND110: the module's board temperature can be read in degrees Celsius (`IDeviceTemperature::readTemperature()`),
   from both `IDepthCamera` and `IStereoRawSource`.
 - cndcam-viewer: the CND session's Log shows the module temperature under `[Temperature]`, refreshed once a second.
@@ -31,7 +36,8 @@ How to write an entry:
 
 - cndcam-viewer: USB depth and GMSL stereo 3D views now use the same Z16 point-cloud processing on
   host and CUDA paths, including radius outlier filtering and optional voxel downsampling. The 3D
-  view uses the 0.2–6 m depth range and the filtered cloud's centroid as its rotation pivot.
+  view uses the 0.2–6 m depth range and keeps the first valid filtered cloud's centroid as its
+  rotation and zoom pivot until Reset.
 
 ### Fixed
 
