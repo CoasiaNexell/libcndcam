@@ -27,6 +27,17 @@ How to write an entry:
   from both `IDepthCamera` and `IStereoRawSource`.
 - cndcam-viewer: the CND session's Log shows the module temperature under `[Temperature]`, refreshed once a second.
 
+### Changed
+
+- cndcam-viewer: USB depth and GMSL stereo 3D views now use the same Z16 point-cloud processing on
+  host and CUDA paths, including radius outlier filtering and optional voxel downsampling. The 3D
+  view uses the 0.2–6 m depth range and the filtered cloud's centroid as its rotation pivot.
+
+### Fixed
+
+- cndcam-viewer (CND 3D): in `L'+R'+D` mode, use the rectified left image as the point-cloud
+  texture instead of the combined left and right image.
+
 ## [1.0.0] - 2026-12-10
 
 **Requires:** Jetson: Nexell SW ISP (`libnexell-swisp`) 0.10.x, the `+jp6` package on JetPack 6.2.1

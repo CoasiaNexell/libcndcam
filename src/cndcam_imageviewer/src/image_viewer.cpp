@@ -1775,8 +1775,11 @@ struct ImageViewer::Impl {
         };
 
         cv::Mat color_bgr_raw;
+        cv::Mat left_color_bgr;
         if (!f.color.empty()) {
             color_bgr_raw = decodeBgr(f.color);
+            // Keep the reference eye for 3D before joining the 2D stereo view.
+            left_color_bgr = color_bgr_raw;
             // A second eye is laid beside the first, which is how the device
             // sent it before the backend split the frame apart. Only when the
             // two agree about height and type: a pair that does not is not a
@@ -1851,15 +1854,12 @@ struct ImageViewer::Impl {
 
         // 3D-only filters are independent of the 2D display path.
         if (!opts.show_3d || view_mode_ != ViewMode::View3D) return;
-        // Every source goes through the same 3D chain. Host stereo (CNS)
-        // frames, the ones StereoPipeline made, then get the stereo point
-        // cloud and its point filters on top.
-        const bool stereo_frame = f.pipeline_depth_ns != 0;
+        // All Z16 sources use the same point-cloud filters and rendering.
         if (!d16.empty()) {
             cv::Mat color_bgr_3d;
-            if (!color_bgr_raw.empty()) {
+            if (!left_color_bgr.empty()) {
                 const bool need = filt_3d_color_decimation_;
-                color_bgr_3d = need ? color_bgr_raw.clone() : color_bgr_raw;
+                color_bgr_3d = need ? left_color_bgr.clone() : left_color_bgr;
                 if (need) apply3DColorFilters(color_bgr_3d);
             }
             const detail::DispFilterSettings settings_3d = filt3d_;
@@ -1880,34 +1880,11 @@ struct ImageViewer::Impl {
             const Intrinsics K_3d = detail::chainIntrinsics(f.intrinsics, d16.cols, d16.rows,
                                                             d16_3d.cols, d16_3d.rows, decimation);
 
-            if (stereo_frame) {
-                buildStereoCloudInto(d16_3d, color_bgr_3d, K_3d, cloud, ccx, ccy, ccz);
-                stereo = true;
-                texture = !color_bgr_3d.empty();
-                K_fx = static_cast<float>(K_3d.fx); K_fy = static_cast<float>(K_3d.fy);
-                K_cx = static_cast<float>(K_3d.cx); K_cy = static_cast<float>(K_3d.cy);
-                img_w = d16_3d.cols; img_h = d16_3d.rows;
-                hcl = true;
-                return;
-            }
-
-            // Resize color to match depth resolution, as required by buildCloudInto's has_color condition.
-            cv::Mat color_rgba_3d;
-            if (!color_bgr_3d.empty()) {
-                if (color_bgr_3d.cols != d16_3d.cols || color_bgr_3d.rows != d16_3d.rows) {
-                    cv::Mat resized = cudaResize(color_bgr_3d, cv::Size(d16_3d.cols, d16_3d.rows), cv::INTER_LINEAR);
-                    if (resized.empty()) {
-                        cv::resize(color_bgr_3d, resized,
-                                   cv::Size(d16_3d.cols, d16_3d.rows), 0, 0, cv::INTER_LINEAR);
-                    }
-                    color_bgr_3d = std::move(resized);
-                }
-                color_rgba_3d = cudaCvtColor(color_bgr_3d, cv::COLOR_BGR2RGBA);
-                if (color_rgba_3d.empty()) cv::cvtColor(color_bgr_3d, color_rgba_3d, cv::COLOR_BGR2RGBA);
-            }
-            buildCloudInto(d16_3d, color_rgba_3d, K_3d, depth_max_m_.load(), cloud, ccx, ccy, ccz);
-            K_fx = (float)K_3d.fx; K_fy = (float)K_3d.fy;
-            K_cx = (float)K_3d.cx; K_cy = (float)K_3d.cy;
+            buildStereoCloudInto(d16_3d, color_bgr_3d, K_3d, cloud, ccx, ccy, ccz);
+            stereo = true;
+            texture = !color_bgr_3d.empty();
+            K_fx = static_cast<float>(K_3d.fx); K_fy = static_cast<float>(K_3d.fy);
+            K_cx = static_cast<float>(K_3d.cx); K_cy = static_cast<float>(K_3d.cy);
             img_w = d16_3d.cols; img_h = d16_3d.rows;
             hcl = true;
         }
@@ -2182,10 +2159,8 @@ struct ImageViewer::Impl {
 
 #if defined(CNDCAM_IMAGEVIEWER_CUDA_GL)
     // Build the Z16 cloud on the GL thread from device buffers.
-    // A host-stereo (StereoPipeline) frame selects the stereo point filters
-    // and per-frame orbit pivot, as on the host path.
+    // Apply the same point filters and per-frame orbit pivot to every source.
     void buildDeviceCloud(const Frame& f) {
-        const bool stereo = f.pipeline_depth_ns != 0;
         const CudaImageBuffer& source = f.cuda_depth;
         if (source.empty() || !cuda_cloud_) return;
         const double scale = f.intrinsics.depth_scale > 0 ? f.intrinsics.depth_scale : 0.001;
@@ -2219,15 +2194,11 @@ struct ImageViewer::Impl {
         b.fx = static_cast<float>(K.fx); b.fy = static_cast<float>(K.fy);
         b.cx = static_cast<float>(K.cx); b.cy = static_cast<float>(K.cy);
         b.depth_scale = scale;
-        b.stereo = stereo;
-        if (stereo) {
-            b.min_m = kStereoMinDepth; b.max_m = kStereoMaxDepth;
-            b.outlier_neighbors = stereo_outlier_neighbors_.load();
-            b.outlier_radius_m = kOutlierRadius;
-            b.voxel_leaf_m = stereo_voxel_leaf_m_.load();
-        } else {
-            b.max_m = static_cast<float>(depth_max_m_.load());
-        }
+        b.stereo = true;
+        b.min_m = kStereoMinDepth; b.max_m = kStereoMaxDepth;
+        b.outlier_neighbors = stereo_outlier_neighbors_.load();
+        b.outlier_radius_m = kOutlierRadius;
+        b.voxel_leaf_m = stereo_voxel_leaf_m_.load();
         b.step = kCloudDownsampleStep;
         int count = 0;
         double sum[3] = {};
@@ -2238,15 +2209,14 @@ struct ImageViewer::Impl {
             }
             return;
         }
-        // NSDNet orbits the centroid of this frame's filtered points.
-        if (count > 0 && (stereo || !device_centroid_init_)) {
+        // Orbit around the centroid of this frame's filtered points.
+        if (count > 0) {
             center_x = static_cast<float>(sum[0] / count);
             center_y = static_cast<float>(sum[1] / count);
             center_z = static_cast<float>(sum[2] / count);
-            device_centroid_init_ = !stereo;
         }
         cloud_on_device_ = true;
-        stereo_cloud_ = stereo;
+        stereo_cloud_ = true;
         cloud_has_texture_ = !color.empty() && color.format == PixelFormat::BGR8;
         device_cloud_points_ = static_cast<size_t>(count);
         if (K.fx > 0 && K.fy > 0) {

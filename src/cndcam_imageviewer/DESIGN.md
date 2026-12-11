@@ -6,7 +6,7 @@
 >
 > 이 문서는 cndcam_imageviewer 의 **기능·구조·동작 방식**, **공개 API 설계(Pimpl)와 이유**,
 > **GL 백엔드 선택(desktop-GL3/GLES3)과 이유**, **핵심 알고리즘(포인트클라우드 투영·래스터,
-> depth 컬러맵, EMA centroid, lazy raster,
+> depth 컬러맵, 점군 중심, lazy raster,
 > depth 법선 기반 조명)**, **변환 워커 스레드 분리**, 그리고 **Calibration·Validation 보기**를
 > 상세히 설명한다.
 >
@@ -221,7 +221,6 @@ viewer 는 `Frame` 을 받을 때 아래 계약만 신뢰한다.
 - `intrinsics` 는 현재 depth 버퍼와 같은 좌표계 기준
 - `depth` 는 필터를 거치지 않은 원본이다. 후처리는 viewer 가 표시용 사본에 건다(§13.1)
 - `disparity_baseline_m` 와 `intrinsics.fx` 가 있으면 후처리 필터를 쓸 수 있다(f·B). 없으면 필터는 꺼진다
-- `pipeline_depth_ns != 0`(StereoPipeline 이 만든 호스트 스테레오 프레임)이면 3D 는 후처리 체인을 거친 뒤 스테레오 포인트클라우드 경로를 쓴다
 
 ### 3.4 생명주기
 
@@ -381,26 +380,14 @@ flowchart LR
 
 - 핀홀 모델 역투영(코어 Intrinsics 의 fx/fy/cx/cy 사용).
 - **다운샘플(step=2)** 로 점 수를 줄여 성능 확보.
-- 유효 범위 필터: `0.1m < z < depth_max_m`, raw==0 제외.
-- color 동반 시 같은 좌표 RGBA 를 샘플링해 점 색으로.
+- 유효 범위 필터: `0.2m ≤ z ≤ 6.0m`, raw==0 제외.
+- color가 있으면 depth 격자에 맞춰 BGR을 샘플링해 점 색으로 사용한다. 검정색도 유효하다.
+- 반경 6cm 내 이웃 수 필터를 적용하고 voxel 크기가 0보다 크면 voxel별 위치와 색의 평균을 사용한다.
 
-### 8.2 EMA centroid — 회전 피벗 안정화
+### 8.2 점군 중심과 회전 피벗
 
-매 프레임 centroid(점들의 평균)를 회전 피벗으로 쓰면, depth 지터로 피벗이 흔들려 화면이 떨린다.
-**지수이동평균(EMA)**으로 피벗을 천천히 따라가게 해 떨림을 제거한다.
-
-```cpp
-const float a = 0.05f;                  // 작을수록 안정(천천히 추종)
-wcenter_x_ += a * (mx - wcenter_x_);    // mx = 이번 프레임 평균
-wcenter_y_ += a * (my - wcenter_y_);
-wcenter_z_ += a * (mz - wcenter_z_);
-```
-
-```mermaid
-flowchart LR
-    F["프레임별 centroid (지터 있음)"] -->|"EMA α=0.05"| S["평활된 피벗 (안정)"]
-    S --> R["회전 중심으로 사용 → 떨림 제거"]
-```
+USB depth와 GMSL stereo 모두 필터를 통과한 각 프레임의 점군 평균을 회전 중심으로 사용한다.
+CPU와 CUDA 경로가 같은 규칙을 따른다. 장면 또는 점군이 변하면 회전 중심도 변한다.
 
 ### 8.3 소프트웨어 래스터 (rasterCloud)
 
@@ -409,7 +396,7 @@ flowchart TB
     A["각 점: 피벗 기준 평행이동 (X-cx, Y-cy, Z-cz)"] --> B["yaw 회전 (수직축)"]
     B --> C["pitch 회전 (수평축)"]
     C --> D["z2 += center_z (카메라 앞으로)"]
-    D --> E{"z2 ≥ 0.1?"}
+    D --> E{"z2 > 0.01?"}
     E -->|yes| F["원근투영: px=foc·x2/z2+cx', py=foc·y2/z2+cy'<br/>(foc = 600·zoom)"]
     F --> G["canvas_ 픽셀에 점 색 기록"]
     E -->|no| SKIP["스킵 (뒤/너무 가까움)"]
@@ -490,7 +477,7 @@ flowchart TB
 - 일반 host `Frame`은 CUDA 변환 실패 시 기존 CPU OpenCV 처리로 fallback한다.
 - GPU `Frame`은 desktop GL에서 CUDA/OpenGL PBO interop으로 2D color/depth를 직접 표시한다.
 - 3D 뷰도 GPU `Frame`이면 device 에서 끝난다(`cuda_point_cloud.{hpp,cu}`). 3D 필터는 2D 와 같은
-  CUDA 필터를 별도 인스턴스(temporal 상태 분리)로 쓰고, `buildCloudInto()` 와 `rasterCloud()` 를
+  CUDA 필터를 별도 인스턴스(temporal 상태 분리)로 쓰고, `buildStereoCloudInto()` 와 `rasterCloud()` 에 대응하는
   옮긴 커널이 클라우드와 캔버스를 만든 뒤 같은 PBO 경로로 올린다. 깊이 테스트는 (view z 비트,
   점 순번) 64bit 키의 `atomicMin` 이라, 같은 깊이의 두 점은 host 루프처럼 먼저 나온 점이 남는다.
   host 로 읽는 것은 점 개수·피벗 합(프레임당 32B), 호버 1픽셀, Measure 클릭 주변 17×17 뿐이다.
@@ -537,7 +524,7 @@ flowchart TB
 - 2D 와 3D 는 설정(`filt2d_`/`filt3d_`, `detail::DispFilterSettings`)과 `depthfilter::TemporalFilter`(`temporal2d_`/`temporal3d_`)를 따로 가진다.
 - 호스트 경로는 워커의 `convert()` 에서 `applyDispChainHost()` 를, CUDA-GL 경로는 GL 스레드에서
   `filterCudaDepth()`(`cuda_depth_filters.cu`, `depthfilter::cuda` 호출)를 쓴다. 두 경로의 설정·순서는 같다.
-- 모든 소스(CND, NSDNet, SGBM)와 두 경로(호스트, CUDA-GL)가 같은 체인을 거친다. 3D 의 스테레오 포인트클라우드(호스트 스테레오 프레임)는 체인 뒤에 Point Cloud Filters(이웃 수, voxel)를 3D 추가 옵션으로 더 건다.
+- 모든 소스(CND, NSDNet, SGBM)와 두 경로(호스트, CUDA-GL)가 같은 체인을 거친다. 3D에서는 USB depth와 GMSL stereo 모두 체인 뒤에 Point Cloud Filters(이웃 수, voxel)를 적용한다. CUDA와 호스트 경로 모두 같은 순서를 사용한다. 이웃 수 기본값은 3, 반경은 6cm이며 voxel 크기 기본값 0은 비활성이다.
 - 3D intrinsics 는 `detail::chainIntrinsics()` 한 규칙으로 맞춘다: intrinsics 크기가 depth 격자와 다르면 픽셀 중심 기준으로 c' = (c + 0.5)·s − 0.5, Decimation 이 돌았으면 출력 u = 입력 u·f + f/2 이므로 f' = f_px / f, c' = (c − f/2) / f.
 - 3D 정보 줄에 점 수(`points=`)를 표시한다.
 
@@ -563,38 +550,15 @@ Decimation → Threshold → Spatial → Hole Fill → Temporal
 
 ```cpp
 const float fog_t = std::clamp((vz - dz_min) / dz_rng, 0.0f, 1.0f);
-float shade = 1.0f - fog_t * 0.6f;  // 가장 먼 점도 최소 40% 밝기 유지
+float shade = 1.0f - fog_t * 0.35f;  // 가장 먼 점도 최소 65% 밝기 유지
 ```
 
-#### Diffuse Lighting — 실제 depth 법선 기반 (토글 가능, 기본 on)
+#### 점군 필터와 표시
 
-**Diffuse Lighting(난반사 조명)**은 표면 법선과 광원 방향의 각도에 따라 밝기를 결정하는 셰이딩 기법(Lambert's cosine law)이다. 광원을 정면으로 향한 면은 밝고, 비스듬할수록 어두워진다. 포인트클라우드에 적용하면 평면처럼 보이던 점군에 입체감이 생겨 사물의 형상과 깊이를 더 명확하게 인식할 수 있다. 위 fog 와 달리 **체크박스로 끌 수 있다**(기본 on).
-
-> 최초 구현은 "래스터 캔버스의 화면-이웃 픽셀"로 법선을 근사했으나(인접 화면 픽셀 = 인접 3D 점이라는 가정), 시점이 바뀌면 이 가정이 깨지고 근사가 약하고 잘 뭉개졌다. 그래서 **점마다 실제 3D 법선을 원본 depth 프레임에서 미리 계산·저장**하고, 그 법선을 점과 함께 회전시켜 view 공간에서 직접 조명하는 방식으로 교체했다.
-
-```mermaid
-flowchart LR
-    D["원본 depth 프레임<br/>(buildCloudInto, 워커 스레드)"] --> N["점마다 법선 계산<br/>(좌우·상하 이웃 중앙차분 접선 벡터 외적)<br/>depth 불연속(5cm 초과)은 제외"]
-    N --> STORE["Point3D.nx,ny,nz 로 저장"]
-    STORE --> ACC["렌더 시 점과 같은 회전만 적용<br/>(이동 제외 — 법선은 방향이므로)"]
-    ACC --> LIT["rasterCloud(): view 공간에서 Lambert 조명"]
-```
-
-```cpp
-// buildCloudInto()(워커) — 법선 계산, 카메라를 향하도록 부호 보정
-// (좌우 이웃 접선 t1, 상하 이웃 접선 t2 의 외적)
-nx = t2y*t1z - t2z*t1y;  ny = t2z*t1x - t2x*t1z;  nz = t2x*t1y - t2y*t1x;
-if (nx*x + ny*y + nz*z > 0.0f) { nx=-nx; ny=-ny; nz=-nz; }  // 카메라 방향으로 정렬
-
-// rasterCloud() — 법선을 점과 같은 회전(orbit)으로 view 공간에 옮긴 뒤 조명
-// (diffuse_lighting_ 이 꺼지면 이 블록 자체가 스킵 — 법선 회전 비용도 없음)
-// (회전만 거쳐 단위 벡터 유지 → 정규화 불필요)
-const float ndl = nvx*lx + nvy*ly + nvz*lz;   // L = normalize(0.5, -0.5, -1.0), 고정 광원
-shade *= std::max(kAmbient, ndl);             // kAmbient = 0.25, shade 는 fog 에서 이어받음
-pr *= shade; pg *= shade; pb *= shade;         // 최종 밝기 = fog(항상) × Lambert(옵션)
-```
-
-- 법선 계산은 **워커 스레드**(`buildCloudInto`)에서 하므로 렌더 프레임레이트에 영향 없음.
+Point Cloud Filters에서 `Neighbors within 6 cm`와 `Voxel size (m)`를 조절한다.
+각 프레임은 Z16 depth를 2픽셀 간격으로 역투영하고, 이웃 수 필터를 적용한 다음
+활성화된 voxel에서 위치와 색을 평균한다. 텍스처가 없으면 depth 색을 표시한다.
+두 입력 모두 stereo 점군 raster를 사용하므로 Diffuse 조명 UI는 표시하지 않는다.
 
 ### 13.3 도구
 
@@ -642,7 +606,7 @@ cndcam_imageviewer/
 │  └─ image_viewer_depthcam_controls.hpp # depthcam capability → 뷰어 제어 callback (헤더 전용 도우미)
 ├─ src/
 │  ├─ image_viewer.cpp     # Impl: GLFW/ImGui/GL/OpenCV/워커 스레드
-│                          #  - convert() (워커): RGBA 변환 + buildCloudInto
+│                          #  - convert() (워커): RGBA 변환 + buildStereoCloudInto
 │                          #  - workerLoop(): pending_ → out_*
 │                          #  - rasterCloud(): 소프트웨어 3D 래스터
 │                          #  - init/update/spinOnce/shutdown
@@ -665,7 +629,7 @@ cndcam_imageviewer/
 | `width`/`height` | 1280/720 | 창 크기 |
 | `show_color`/`show_depth`/`show_3d` | true | 패널 토글 |
 | `show_sparse` | false | 툴바에 Sparse 버튼. 내용은 `setSparseModeControls()` 가 정한다 — 슬라이더가 없으면 미지원 안내 문구 한 줄 (cndcam-viewer 는 세션 탭으로 띄움) |
-| `depth_max_m` | 6.0 | 뎁스 컬러맵/클라우드 표시 상한(m) |
+| `depth_max_m` | 6.0 | 2D 뎁스 컬러맵 표시 상한(m). 3D 점군 범위는 0.2~6m |
 | `depth_min_m` | 0.2 | Threshold 필터 초기 최솟값(m) |
 
 추가 계약:
@@ -681,7 +645,7 @@ cndcam_imageviewer/
 | **GL 백엔드 컴파일타임 분기** | 호스트 desktop-GL3(개발) / 타깃 GLES3(임베디드) 단일 소스 |
 | **GUI 메인 + 변환 워커** | 무거운 CPU 변환을 워커로 → 메인 렌더 경합 제거 |
 | **CUDA/OpenGL PBO** | GPU Frame의 color/depth를 host download 없이 texture로 표시 |
-| **EMA centroid** | 회전 피벗 평활 → 3D 떨림 제거 |
+| **점군 중심** | 각 프레임에서 필터된 점군의 중심을 회전 피벗으로 사용 |
 | **lazy raster** | 변경 시에만 재래스터 → 정지 시 끊김 제거 |
 
 ---
