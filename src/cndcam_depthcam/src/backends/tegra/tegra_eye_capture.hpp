@@ -91,6 +91,8 @@ public:
     bool setSensorControl(SensorControl which, int value);
     bool sensorModeRange(int& min, int& max) const;
     bool sensorMode(int& mode) const;
+    bool hasBoardTemperature() const { return capture_.hasBoardTemperature(); }
+    int  boardTemperature(int& millicelsius) const { return capture_.boardTemperature(millicelsius); }
 
     // --- frames ---
     // dequeue(), then prepare() for the ISP and release() once it has read

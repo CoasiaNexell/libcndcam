@@ -9,6 +9,7 @@
 
 #include <chrono>
 #include <cctype>
+#include <cerrno>
 #include <thread>
 #include <cmath>
 #include <cstdio>
@@ -481,6 +482,11 @@ bool CnsGmslAdapter::openImpl(const StereoOpenParams& params) {
         // sticky across processes, so opening without naming one still lands
         // in whatever mode was left set.
         native_left_->sensorMode(sensor_mode_);
+        // A CS board's temperature sensor hangs off one of the two nodes, an
+        // ES board's off neither: find out once, here, rather than per read.
+        board_temp_sensor_ = native_left_->hasBoardTemperature()                         ? 0
+                           : native_right_ && native_right_->hasBoardTemperature() ? 1
+                                                                                   : -1;
     }
 #endif
 
@@ -624,6 +630,41 @@ void CnsGmslAdapter::setWantRaw(bool on) {
     // open() takes IspConfig::want_raw instead.
     if (native_left_) native_left_->setWantRaw(on);
     if (native_right_) native_right_->setWantRaw(on);
+#endif
+}
+
+// --- IStereoBoardTemperature ------------------------------------------------
+
+Result<double> CnsGmslAdapter::boardTemperature() {
+#if defined(__linux__)
+    const int sensor = board_temp_sensor_.load();
+    const TegraEyeCapture* eye = sensor >= 0 ? sensorCapture(sensor) : nullptr;
+    if (!eye) {
+        return Result<double>(StatusCode::NotSupported,
+                           "board temperature: the camera board has no sensor, or the camera is closed");
+    }
+    int millicelsius = 0;
+    const int err = eye->boardTemperature(millicelsius);
+    switch (err) {
+    case 0:
+        // The driver's unit is the milli-degree.
+        return millicelsius / 1000.0;
+    case EINVAL:
+        return Result<double>(StatusCode::NotSupported, "board temperature: no such control", err);
+    case ENODEV:
+        return Result<double>(StatusCode::Disconnected,
+                           "board temperature: the camera link is down or the driver is going", err);
+    case EIO:
+        return Result<double>(StatusCode::IoError, "board temperature: the sensor did not answer", err);
+    case ERANGE:
+        return Result<double>(StatusCode::BackendError,
+                           "board temperature: the sensor read outside -55 to 125 C", err);
+    default:
+        return Result<double>(StatusCode::BackendError,
+                           std::string("board temperature: ") + std::strerror(err), err);
+    }
+#else
+    return Result<double>(StatusCode::NotSupported, "board temperature: native V4L2 capture only");
 #endif
 }
 
@@ -988,6 +1029,7 @@ void CnsGmslAdapter::close() {
     session_.reset();
     if (left_cap_.isOpened()) left_cap_.release();
     if (right_cap_.isOpened()) right_cap_.release();
+    board_temp_sensor_ = -1;
 #if defined(__linux__)
     native_left_.reset();
     native_right_.reset();

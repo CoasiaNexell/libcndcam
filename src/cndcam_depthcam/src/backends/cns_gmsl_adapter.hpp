@@ -34,6 +34,7 @@ class CnsGmslAdapter final : public IStereoRawSource,
                              public IMemoryReport,
                              public IStereoStreamInfo,
                              public IStereoIspControl,
+                             public IStereoBoardTemperature,
                              public ISensorExposureControl {
 public:
     explicit CnsGmslAdapter(DeviceModel model = DeviceModel::CNS100);
@@ -73,6 +74,8 @@ public:
             return static_cast<IStereoIspControl*>(this);
         if (id == ISensorExposureControl::kId && hasSensorControls())
             return static_cast<ISensorExposureControl*>(this);
+        if (id == IStereoBoardTemperature::kId && board_temp_sensor_.load() >= 0)
+            return static_cast<IStereoBoardTemperature*>(this);
         return nullptr;
     }
 
@@ -107,6 +110,9 @@ public:
     bool wantRaw() const override { return want_raw_; }
     IspConfig ispConfig() const override;
     IspApplyResult setIspConfig(const IspConfig& config) override;
+
+    // --- IStereoBoardTemperature: the node open() found the sensor on ---
+    Result<double> boardTemperature() override;
 
     // --- ISensorExposureControl: sensor 0 the left device, 1 the right ---
     int sensorCount() override;
@@ -231,6 +237,10 @@ private:
     std::unique_ptr<TegraEyeCapture> native_left_;
     std::unique_ptr<TegraEyeCapture> native_right_;
 #endif
+    // The capture with the board's temperature sensor, as sensorCapture()
+    // numbers them: 0 the left device, 1 the right, -1 none (an ES board, the
+    // OpenCV fallback) or closed.
+    std::atomic<int> board_temp_sensor_{-1};
     // The Nexell SW ISP behind the native captures; null on the OpenCV
     // fallback and for YUV input, which the CPU converts.
     SensorBridge bridge_{*this};

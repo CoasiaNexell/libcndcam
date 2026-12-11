@@ -110,6 +110,9 @@ constexpr uint32_t kCtrlBypassMode  = 0x009a2064;
 // exposure reads back fine while changing nothing on screen. It also resets
 // to 0 on every boot, so it has to be set again per session.
 constexpr uint32_t kCtrlOverrideEnable = 0x009a2065;
+// The camera board's temperature sensor, milli-degrees Celsius, read from the sensor
+// on each get (a volatile control). CS boards only, and on one node.
+constexpr uint32_t kCtrlBoardTemperature = 0x009a2200;
 
 constexpr float msbAlignedWhite(uint32_t bits) {
     return static_cast<float>(((1u << bits) - 1u) << (16u - bits));
@@ -676,6 +679,30 @@ bool TegraV4l2Capture::sensorControl(SensorControl which, int& value) const {
 bool TegraV4l2Capture::sensorControlRange(SensorControl which, TegraControlRange& range) const {
     if (impl_->fd < 0) return false;
     return queryControlRange(impl_->fd, sensorControlId(which), range);
+}
+
+bool TegraV4l2Capture::hasBoardTemperature() const {
+    if (impl_->fd < 0) return false;
+    v4l2_query_ext_ctrl query{};
+    query.id = kCtrlBoardTemperature;
+    return xioctl(impl_->fd, VIDIOC_QUERY_EXT_CTRL, &query) == 0 &&
+           !(query.flags & V4L2_CTRL_FLAG_DISABLED);
+}
+
+int TegraV4l2Capture::boardTemperature(int& millicelsius) const {
+    if (impl_->fd < 0) return ENODEV;
+    // Not getControl(): it drops the errno, which tells a missing sensor from
+    // a failed read, and its fallback reads value64, which leaves a 32-bit
+    // control's negative reading unsigned.
+    v4l2_ext_control ext{};
+    ext.id = kCtrlBoardTemperature;
+    v4l2_ext_controls exts{};
+    exts.ctrl_class = V4L2_CTRL_ID2CLASS(kCtrlBoardTemperature);
+    exts.count = 1;
+    exts.controls = &ext;
+    if (xioctl(impl_->fd, VIDIOC_G_EXT_CTRLS, &exts) != 0) return errno != 0 ? errno : EIO;
+    millicelsius = ext.value;
+    return 0;
 }
 
 bool TegraV4l2Capture::setSensorControl(SensorControl which, int value) {

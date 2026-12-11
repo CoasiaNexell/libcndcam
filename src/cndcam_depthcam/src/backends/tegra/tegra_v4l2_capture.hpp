@@ -177,6 +177,15 @@ public:
     bool sensorModeRange(int& min, int& max) const;
     bool sensorMode(int& mode) const;
 
+    // The camera board's temperature sensor, the camera_board_temperature
+    // control. hasBoardTemperature(): whether this node has the control (an
+    // ES board has none; on a CS board one node has it). boardTemperature():
+    // the reading in milli-degrees Celsius and 0, or the read's errno -- EINVAL no
+    // such control, ENODEV the link is down, EIO the sensor did not answer,
+    // ERANGE a reading outside -55..125 C.
+    bool hasBoardTemperature() const;
+    int  boardTemperature(int& millicelsius) const;
+
     // The sensor's subdev, which the VI names: the per-colour digital gain
     // (red/blue balance, x256 codes) and any other control by V4L2 id. False
     // when there is no such subdev or control. Not synchronised with frames.

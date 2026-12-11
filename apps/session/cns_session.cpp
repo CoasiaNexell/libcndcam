@@ -147,8 +147,37 @@ struct SensorInfo {
     bool have_stream = false;
     cndcam::StereoStreamInfo stream;
     double fps = -1.0;   // -1 until a second has gone by.
+    // The camera board's temperature (IStereoBoardTemperature), read once a
+    // second while pairs arrive: a CS board has the sensor, an ES board none.
+    bool   temperature_valid = false;
+    double temperature_c = 0.0;
+    std::chrono::steady_clock::time_point temperature_read{};
+    cndcam::StatusCode temperature_failure = cndcam::StatusCode::Ok;   // the last one logged
 
     void reset() { *this = SensorInfo{}; }
+
+    // A read failing other than for want of a sensor is logged once, and
+    // again only when the reason changes.
+    void readTemperature(cndcam::IStereoRawSource* source) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now - temperature_read < std::chrono::seconds(1)) return;
+        temperature_read = now;
+        auto* t = source ? source->as<cndcam::IStereoBoardTemperature>() : nullptr;
+        if (!t) {
+            temperature_valid = false;
+            return;
+        }
+        const cndcam::Result<double> r = t->boardTemperature();
+        temperature_valid = r.ok();
+        if (r.ok()) {
+            temperature_c = r.value();
+            temperature_failure = cndcam::StatusCode::Ok;
+        } else if (r.code() != temperature_failure) {
+            temperature_failure = r.code();
+            if (r.code() != cndcam::StatusCode::NotSupported)
+                CNDCAM_LOG_WARN("CNS", "Board temperature: " << r.message());
+        }
+    }
 
     void add(const cndcam::StereoCaptureMeta& c) {
         if (!c.valid || c.left_timestamp_ns == 0) return;
@@ -224,6 +253,8 @@ std::vector<cndcam::viewer::InfoSection> infoPanel(const SensorInfo& sensor,
          {{"FPS", infoValue(sensor.fps >= 0.0, sensor.fps, "fps"), {}},
           {"Resolution", resolution, {}},
           {"Pixel Format", pixel_format, {}}}},
+        {"Temperature",
+         {{"Board", infoValue(sensor.temperature_valid, sensor.temperature_c, "C"), {}}}},
         {"Performance",
          {{"Total", infoValue(total), std::move(stages)},
           {"Framerate", infoValue(rate.primed(), rate.primed() ? rate.hz() : 0.0, "fps"), {}}}},
@@ -3297,6 +3328,7 @@ SessionEnd runCnsSession(SessionContext& ctx) {
             auto* stream_info = stereo_source
                 ? stereo_source->as<cndcam::IStereoStreamInfo>() : nullptr;
             sensor.have_stream = stream_info && stream_info->streamInfo(sensor.stream);
+            sensor.readTemperature(stereo_source.get());
             if (++memory_pairs == kMemoryReportAfter) measureSource(stereo_source.get(), memory);
             if (have_frame) {
                 viewer.update(frame);

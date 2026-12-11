@@ -2,6 +2,7 @@
 // Copyright (c) 2026 CoAsia Nexell Co., Ltd.
 #pragma once
 #include "cndcam/depth_capabilities.hpp"   // ControlRange
+#include "cndcam/status.hpp"               // Result
 #include "cndcam/types.hpp"                // MemoryItem
 #include <string>
 #include <string_view>
@@ -202,5 +203,24 @@ public:
     // False while no stream is open, or on a path that does not know -- the
     // OpenCV fallback hides the format behind its own conversion.
     virtual bool streamInfo(StereoStreamInfo& info) const = 0;
+};
+
+// The camera board's temperature sensor (CNS100, CNS101 CS boards), read from
+// the sensor on each call -- the driver's camera_board_temperature control.
+// A CS board has one, on one of its two nodes; an ES board has none, and its
+// source does not offer this capability. Ask once the camera is open: which
+// node has it is found then.
+class IStereoBoardTemperature {
+public:
+    static constexpr std::string_view kId = "cndcam.StereoBoardTemperature";
+    virtual ~IStereoBoardTemperature() = default;
+    // Degrees Celsius, -55 to 125, in the sensor's 0.125 C steps -- the unit
+    // IDeviceTemperature::readTemperature() gives for a CND module. On failure the status says why, with the
+    // driver's errno as its system code:
+    //   NotSupported  no sensor (EINVAL), or the camera is closed
+    //   Disconnected  the camera link is down or the driver is going (ENODEV)
+    //   IoError       the sensor did not answer three reads (EIO)
+    //   BackendError  the sensor read outside -55 to 125 C (ERANGE)
+    virtual Result<double> boardTemperature() = 0;
 };
 } // namespace cndcam
