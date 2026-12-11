@@ -848,7 +848,8 @@ struct ImageViewer::Impl {
     // side by side, a row's details in brackets after its value.
     static std::vector<std::string> logLines(const std::vector<InfoSection>& sections) {
         const auto rowText = [](const InfoRow& row) {
-            std::string text = row.label + " " + row.value;
+            // A section with one value has no label for it: [Temperature]  41.5 C.
+            std::string text = row.label.empty() ? row.value : row.label + " " + row.value;
             for (size_t i = 0; i < row.details.size(); ++i) {
                 text += i == 0 ? " (" : " / ";
                 text += row.details[i].label + " " + row.details[i].value;

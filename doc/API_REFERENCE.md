@@ -1035,7 +1035,8 @@ The temperature the camera measures on its own board, for watching the module wa
 drift with heat. Obtain it with camera->as&lt;IDeviceTemperature>() or source->as&lt;IDeviceTemperature>().
 
 A CND camera opened over its XU transport offers it on both faces, [IDepthCamera](#221-class-idepthcamera) and
-[IStereoRawSource](#231-class-istereorawsource). Other cameras return nullptr.
+[IStereoRawSource](#231-class-istereorawsource). Other cameras return nullptr; a CNS camera's board temperature is
+[IStereoBoardTemperature](#24211-class-istereoboardtemperature).
 
 ###### readTemperature
 
@@ -1074,6 +1075,7 @@ Capabilities of CNS cameras and the left and right images of a CND camera.
 | struct [StereoStreamInfo](#2428-struct-stereostreaminfo) | What the stream was opened as |
 | class [IStereoStreamInfo](#2429-class-istereostreaminfo) | Stream size and pixel format |
 | class [IStereoIspControl](#24210-class-istereoispcontrol) | Read and apply runtime ISP settings |
+| class [IStereoBoardTemperature](#24211-class-istereoboardtemperature) | Temperature of the CNS camera board |
 
 ---
 
@@ -1381,6 +1383,39 @@ changes apply to both eyes at a frame boundary.
   - accepted: false when nothing changed.
   - config_id: stamped on StereoCaptureMeta::isp_config_id of every frame this configuration applies to.
   - adjusted: the fields clamped into range, replaced, or with no effect in the current output format.
+
+##### 2.4.2.11 class IStereoBoardTemperature
+
+The temperature the CNS camera board measures, for watching the module warm up, as
+[IDeviceTemperature](#24115-class-idevicetemperature) does for a CND module. Obtain it with
+source->as&lt;IStereoBoardTemperature>() once the source is open.
+
+A CNS100 or CNS101 on a CS camera board offers it, through the native V4L2 capture and with the camera driver
+1.7.4 or later (the `camera_board_temperature` control). An ES board has no temperature sensor, and the OpenCV
+fallback cannot reach the control: there, and while the source is closed, it returns nullptr. The sensor sits
+on one of the two nodes; the source finds which at open.
+
+###### boardTemperature
+
+<pre><code>virtual <a href="#98-statushpp">Result</a>&lt;double&gt; boardTemperature() = 0;</code></pre>
+
+Reads the temperature from the sensor now, in degrees Celsius, in 0.125 °C steps, from -55 to 125. Each call is
+an I2C read on the camera link, so poll it about once a second rather than every frame. Not while the source
+closes.
+
+- **Returns:** the temperature, or the reason it could not be read, with the driver's errno as
+  Status::systemCode():
+  - NotSupported: the board has no sensor (EINVAL), or the source is closed.
+  - Disconnected: the camera link is down or the driver is going away (ENODEV).
+  - IoError: the sensor did not answer three reads (EIO).
+  - BackendError: the sensor read outside -55 to 125 °C (ERANGE).
+
+```cpp
+if (auto* t = source->as<cndcam::IStereoBoardTemperature>()) {
+    if (auto c = t->boardTemperature()) std::printf("board %.1f C\n", *c);
+    else std::printf("board temperature: %s\n", c.message().c_str());
+}
+```
 
 ### 2.5 usb_device_probe.hpp
 

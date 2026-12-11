@@ -480,7 +480,7 @@ GPU 로 돈다. 파라미터와 기본값은 [imageviewer DESIGN 13.1](../src/cn
 | 섹션 | 항목 | CND | CNS |
 |---|---|---|---|
 | `[Sensor]` | FPS, Resolution, Pixel Format, 노출·게인 | FPS 는 이 루프에 도달한 실측 속도 | 같음 |
-| `[Temperature]` | Module | 모듈 보드 온도(°C, `IDeviceTemperature`). 1초마다 읽고, 못 읽으면 `-` | 없음 |
+| `[Temperature]` | 온도(°C) 하나, 항목 이름 없음 | 모듈 보드 온도(`IDeviceTemperature`). 1초마다 읽고, 못 읽으면 `-` | 카메라 보드 온도(`IStereoBoardTemperature`, CS 보드). 1초마다 읽고, ES 보드거나 못 읽으면 `-`. 읽기 실패는 이유마다 한 번 로그 |
 | `[Performance]` | Framerate, Total, 단계별 시간 | 단계 없음(칩이 계산) | Capture, ISP, Rectify, Depth |
 | `[Memory Usage]` | 버퍼 | Viewer | Source, Rectify, Depth, Viewer |
 | `[Processor Usage]` | CPU, GPU | 같음 | 같음 |

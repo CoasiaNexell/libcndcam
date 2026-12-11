@@ -31,6 +31,14 @@ How to write an entry:
 - CND110: the module's board temperature can be read in degrees Celsius (`IDeviceTemperature::readTemperature()`),
   from both `IDepthCamera` and `IStereoRawSource`.
 - cndcam-viewer: the CND session's Log shows the module temperature under `[Temperature]`, refreshed once a second.
+- CNS100, CNS101 (CS camera board): the board temperature can be read in degrees Celsius
+  (`IStereoBoardTemperature::boardTemperature()`, `Result<double>`) from `IStereoRawSource`. It needs the camera
+  driver 1.7.4 (`resource/driver` BSP 13d007b), which adds the read-only V4L2 control
+  `camera_board_temperature`; an ES board has no sensor, and the source does not offer it there. A failed read
+  says why: NotSupported, Disconnected, IoError or BackendError, with the driver's errno.
+- cndcam-viewer: the CNS session's Log shows the camera board temperature under `[Temperature]`,
+  refreshed once a second; `-` without a sensor, and a failed read is logged once per reason. In both
+  sessions `[Temperature]` shows the value alone, without a Module or Board label.
 
 ### Changed
 

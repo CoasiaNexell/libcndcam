@@ -420,7 +420,7 @@ flowchart TB
 |---|---|---|---|---|---|---|---|
 | `cnd_usb` (XU 전송) | `IDepthCamera` | 커널 uvcvideo + V4L2. **벤더 SDK 불필요** (레이아웃 아카이브 필요) | `Frame(color=BGR8 또는 비어 있음, color_right 선택, depth=Z16 mm)` | 칩 dewarp 내장이라 `distortion=None`. fx/cx 는 `CNDCAM_CND_USB_CALIB` 에서 | 없음 | `ICaptureModeControl` / exposure / depth device — 장치가 답하는 것만 | 실동작, 220 모드 |
 | `cnd_usb` (스테레오 얼굴) | `IStereoRawSource` | 위와 같은 XU 전송, 컬러 핀만 | `StereoFrame(left/right=BGR8)` — 한 프레임의 좌우 절반 | 미정렬 또는 칩 정렬을 캡처 모드로 선택(초기값은 `CNDCAM_CND_USB_STEREO_MODE`) | 해당 없음 | `ICaptureModeControl` | 실동작, 30 모드 |
-| `cns_gmsl` | `IStereoRawSource` | Linux native V4L2 MMAP(+dma_buf zero-copy), OpenCV V4L2 fallback | `StereoFrame(left/right=BGR8 + cuda_left/right)` + stereo capture metadata. host 뷰는 소비자가 `IStereoHostFrames` 로 끄면 비어 있다 | 해당 없음 | 해당 없음 | `IStereoSensorControl` / `IStereoSensorModes` / `IStereoHostFrames` / `IStereoRawPlanes` / `IMemoryReport` / `IStereoStreamInfo` / `IStereoIspControl` / `ISensorExposureControl` (native 경로). 캡처·좌우 짝맞춤·센서는 이 백엔드(`backends/tegra/`), ISP·AE/AWB 는 prebuilt libnexell_swisp(`nexell::swisp::IspSession`). libnexell_swisp 가 없는 플랫폼에서는 빌드되지 않음 | 실장치 경로 |
+| `cns_gmsl` | `IStereoRawSource` | Linux native V4L2 MMAP(+dma_buf zero-copy), OpenCV V4L2 fallback | `StereoFrame(left/right=BGR8 + cuda_left/right)` + stereo capture metadata. host 뷰는 소비자가 `IStereoHostFrames` 로 끄면 비어 있다 | 해당 없음 | 해당 없음 | `IStereoSensorControl` / `IStereoSensorModes` / `IStereoHostFrames` / `IStereoRawPlanes` / `IMemoryReport` / `IStereoStreamInfo` / `IStereoIspControl` / `ISensorExposureControl` / `IStereoBoardTemperature` (native 경로, 온도는 CS 보드). 캡처·좌우 짝맞춤·센서는 이 백엔드(`backends/tegra/`), ISP·AE/AWB 는 prebuilt libnexell_swisp(`nexell::swisp::IspSession`). libnexell_swisp 가 없는 플랫폼에서는 빌드되지 않음 | 실장치 경로 |
 | `image_pair` | `IStereoRawSource` | 파일 이미지 쌍 | `StereoFrame(left/right=BGR8)` | 해당 없음 | 해당 없음 | 없음 | 테스트용 |
 | `synthetic` | `IStereoRawSource` | 합성 패턴 생성 | `StereoFrame(left/right=BGR8)` | 해당 없음 | 해당 없음 | 없음 | 테스트용 |
 
@@ -557,9 +557,13 @@ stereo raw source 쪽은 `stereo_capabilities.hpp` 에 따로 있다.
 - `IStereoRawPlanes`: ISP 전의 raw Bayer 영상도 `StereoFrame::raw_left/raw_right` 에 담을지 정하는 스위치
 - `IStereoStreamInfo`: 협상된 스트림 정보(Bayer 배열과 비트 수 등)
 - `IMemoryReport`: 소스가 할당한 캡처·ISP 버퍼를 눈마다 보고
+- `IStereoBoardTemperature`: CS 카메라 보드 온도(°C). 드라이버의 읽기 전용 V4L2 컨트롤
+  `camera_board_temperature`(0x009a2200, m°C)를 비디오 노드에서 읽는다. open 때 두 노드 중 컨트롤이 있는 쪽을
+  `VIDIOC_QUERY_EXT_CTRL` 로 한 번 찾고, 읽기는 `VIDIOC_G_EXT_CTRLS` 의 errno 를 상태로 바꾼다(EINVAL
+  NotSupported, ENODEV Disconnected, EIO IoError, ERANGE BackendError)
 
 `CnsGmslAdapter` 는 `IStereoSensorControl` 을 native V4L2 경로로 열렸을 때만, `IStereoIspControl` 을 SW ISP
-세션이 있을 때만 노출한다. OpenCV fallback 은 driver-private 컨트롤에 접근할 방법이 없다. 나머지는 항상 노출하고,
+세션이 있을 때만, `IStereoBoardTemperature` 를 온도 컨트롤이 있는 노드를 찾았을 때만(CS 보드) 노출한다. OpenCV fallback 은 driver-private 컨트롤에 접근할 방법이 없다. 나머지는 항상 노출하고,
 `IStereoSyncControl` 은 노출하지 않는다.
 
 ---
