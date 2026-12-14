@@ -213,6 +213,116 @@ void testOptionalDistanceLut() {
     CHECK(lut[2000] == 2040);
 }
 
+void testTwoPointSolverOnActiveAndRawObservations() {
+    struct UnitCase { double dd_st; double s1; };
+    for (const UnitCase u : {UnitCase{-0.125, 0.1059}, UnitCase{0.218, 0.0270}}) {
+        ThermalDepthConfig truth = makeCnd100CasedDefaults();
+        truth.dd_static_1280_px = u.dd_st;
+        truth.dd_slope1_px_per_c = u.s1;
+
+        // Forward hardware raw disparity at 2.000 m for T1=31.5 C and T2=39.5 C.
+        const double t1 = 31.5, t2 = 39.5, gt_m = 2.000;
+        const double d_raw1 = rawDisparityForward(gt_m, kFx1280, kBaselineM, t1, truth);
+        const double d_raw2 = rawDisparityForward(gt_m, kFx1280, kBaselineM, t2, truth);
+
+        // Solve starting from BOTH disabled (raw) and active default (0.056 px/C).
+        for (const bool start_enabled : {false, true}) {
+            ThermalDepthConfig active = makeCnd100CasedDefaults();
+            active.enabled = start_enabled;
+            auto simMeasM = [&](double d_raw, double temp_c) {
+                const double fs = thermalFocalScale(temp_c, active);
+                const double dd = thermalDisparityShiftPx(kFx1280, temp_c, active);
+                return (kFx1280 * fs * kBaselineM) / (d_raw - dd);
+            };
+            ThermalCalibrationPoint p1, p2;
+            CHECK(captureThermalCalibrationPoint(gt_m, simMeasM(d_raw1, t1), kFx1280, kBaselineM,
+                                                 t1, active, p1));
+            CHECK(captureThermalCalibrationPoint(gt_m, simMeasM(d_raw2, t2), kFx1280, kBaselineM,
+                                                 t2, active, p2));
+
+            ThermalDepthConfig solved = active;
+            std::string why;
+            CHECK(solveThermalTwoPointCalibration(p1, p2, solved, &why));
+            CHECK(std::abs(solved.dd_slope1_px_per_c - u.s1) < 1e-4);
+            CHECK(std::abs(solved.dd_static_1280_px - u.dd_st) < 1e-4);
+
+            // Verify solved model predicts <= 1 mm error at 36.5 C and 41.0 C too.
+            for (const double tc : {t1, 36.5, t2, 41.0}) {
+                const double d_raw = rawDisparityForward(gt_m, kFx1280, kBaselineM, tc, truth);
+                const std::uint16_t z_mm =
+                    compensateFromDisparityPx(d_raw, kFx1280, kBaselineM, tc, solved);
+                CHECK(std::abs(static_cast<double>(z_mm) - 2000.0) <= 1.0);
+            }
+        }
+    }
+
+    // Reject insufficient active temperature separation (< 1.5 C above t_knee_c).
+    ThermalDepthConfig cfg = makeCnd100CasedDefaults();
+    ThermalCalibrationPoint a, b;
+    CHECK(captureThermalCalibrationPoint(2.0, 2.04, kFx1280, kBaselineM, 28.0, cfg, a));
+    CHECK(captureThermalCalibrationPoint(2.0, 2.04, kFx1280, kBaselineM, 30.5, cfg, b));
+    std::string why;
+    CHECK(!solveThermalTwoPointCalibration(a, b, cfg, &why));
+    CHECK(!why.empty());
+}
+
+void testFlashRecordRoundtripCrcAndSafety() {
+    std::vector<std::uint8_t> log_blob(4096, 0x00);
+    // Simulate vendor calibration bytes in the leading 1301 bytes.
+    for (std::size_t i = 0; i < 1301; ++i)
+        log_blob[i] = static_cast<std::uint8_t>((i * 37 + 11) & 0xFF);
+
+    ThermalDepthConfig in = makeCnd100CasedDefaults();
+    in.dd_slope1_px_per_c = 0.1059;
+    in.dd_static_1280_px = -0.125;
+
+    std::string why;
+    CHECK(patchLogWithThermalRecord(log_blob, in, &why));
+
+    // Leading vendor calibration region must stay byte-identical.
+    for (std::size_t i = 0; i < 1301; ++i)
+        CHECK(log_blob[i] == static_cast<std::uint8_t>((i * 37 + 11) & 0xFF));
+
+    ThermalDepthConfig out = makeCnd100CasedDefaults();
+    CHECK(decodeThermalFlashRecord(log_blob.data() + kFlashThermalRecordOffset,
+                                   kFlashThermalRecordSize, out));
+    CHECK(out.enabled == in.enabled);
+    CHECK(std::abs(out.t_cal_c - in.t_cal_c) < 1e-12);
+    CHECK(std::abs(out.t_knee_c - in.t_knee_c) < 1e-12);
+    CHECK(std::abs(out.alpha_f_per_c - in.alpha_f_per_c) < 1e-12);
+    CHECK(std::abs(out.dd_slope1_px_per_c - in.dd_slope1_px_per_c) < 1e-12);
+    CHECK(std::abs(out.dd_static_1280_px - in.dd_static_1280_px) < 1e-12);
+
+    // Overwriting an existing CNDTHRM1 record with updated values must succeed.
+    in.dd_slope1_px_per_c = 0.0270;
+    in.dd_static_1280_px = 0.218;
+    CHECK(patchLogWithThermalRecord(log_blob, in, &why));
+    CHECK(decodeThermalFlashRecord(log_blob.data() + kFlashThermalRecordOffset,
+                                   kFlashThermalRecordSize, out));
+    CHECK(std::abs(out.dd_slope1_px_per_c - 0.0270) < 1e-12);
+
+    // Single-bit corruption must fail CRC-32 verification cleanly.
+    std::vector<std::uint8_t> corrupt = log_blob;
+    corrupt[kFlashThermalRecordOffset + 20] ^= 0x01;
+    ThermalDepthConfig untouched = makeCnd100CasedDefaults();
+    CHECK(!decodeThermalFlashRecord(corrupt.data() + kFlashThermalRecordOffset,
+                                    kFlashThermalRecordSize, untouched));
+    CHECK(untouched.dd_slope1_px_per_c == makeCnd100CasedDefaults().dd_slope1_px_per_c);
+
+    // Erase must zero the record cleanly and keep vendor bytes untouched.
+    CHECK(eraseThermalRecordFromLog(log_blob, &why));
+    CHECK(!decodeThermalFlashRecord(log_blob.data() + kFlashThermalRecordOffset,
+                                    kFlashThermalRecordSize, untouched));
+    for (std::size_t i = 0; i < 1301; ++i)
+        CHECK(log_blob[i] == static_cast<std::uint8_t>((i * 37 + 11) & 0xFF));
+
+    // Refuse overwriting unexpected non-zero bytes without CNDTHRM1 magic.
+    std::vector<std::uint8_t> foreign = log_blob;
+    foreign[kFlashThermalRecordOffset + 12] = 0x5A;
+    CHECK(!patchLogWithThermalRecord(foreign, in, &why));
+    CHECK(foreign[kFlashThermalRecordOffset + 12] == 0x5A);
+}
+
 } // namespace
 
 NXTEST_CASE(esp876_thermal_comp) {
@@ -224,5 +334,7 @@ NXTEST_CASE(esp876_thermal_comp) {
     testResolutionScalingInvariant();
     testOnePointStaticOffsetCalibration();
     testOptionalDistanceLut();
+    testTwoPointSolverOnActiveAndRawObservations();
+    testFlashRecordRoundtripCrcAndSafety();
     return nxtest::report("esp876_thermal_comp");
 }

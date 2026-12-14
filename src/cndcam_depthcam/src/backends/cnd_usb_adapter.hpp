@@ -179,6 +179,18 @@ public:
     ThermalDepthStatus getThermalCompensationStatus() const override;
     bool calibrateThermalStaticOffset(double ground_truth_m, double measured_m,
                                       double* out_dd_static_px = nullptr) override;
+    bool recordThermalCalibrationPoint(double ground_truth_m, double measured_m,
+                                       ThermalCalibrationPoint& out_pt) override;
+    bool applyThermalTwoPointCalibration(const ThermalCalibrationPoint& p1,
+                                         const ThermalCalibrationPoint& p2,
+                                         std::string* why = nullptr) override;
+    bool calibrateThermalTwoPoint(double t1_c, double gt1_m, double meas1_m,
+                                  double t2_c, double gt2_m, double meas2_m,
+                                  std::string* why = nullptr) override;
+    bool saveThermalCompensationToFlash(const std::string& backup_dir = "",
+                                        std::string* why = nullptr) override;
+    bool eraseThermalCompensationFromFlash(const std::string& backup_dir = "",
+                                         std::string* why = nullptr) override;
 
     // --- IChipRectification (XU transport, rectified modes) ---
     bool chipRectifyParams(StereoRectifyParams& out) override;

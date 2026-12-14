@@ -6,6 +6,8 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -531,9 +533,18 @@ inline ThermalHardwareProfileSpec getThermalHardwareProfileSpec(ThermalHardwareP
     return ThermalHardwareProfileSpec{};
 }
 
+struct ThermalCalibrationPoint {
+    bool valid = false;
+    double temperature_c = 0.0;           // Module temperature when sampled (degC)
+    double ground_truth_m = 0.0;          // Known target distance (m)
+    double measured_m = 0.0;              // Observed depth reading at that temperature (m)
+    double disparity_req_1280_px = 0.0;   // Target disparity offset referenced to 1280px (px)
+};
+
 struct ThermalDepthStatus {
     ThermalHardwareProfile hardware_profile = ThermalHardwareProfile::Unknown;
     bool profile_calibrated = false;      // True when the active hardware profile has empirical coefficients
+    bool flash_calibrated = false;        // True when active parameters were loaded/saved from module flash
     bool supported = false;               // True when profile is calibrated, flash model & temp sensor ready
     bool active = false;                  // True when LUT compensation is currently applied to frames
     bool temperature_valid = false;       // True once a temperature sample succeeded
@@ -563,6 +574,23 @@ public:
     // known true distance `ground_truth_m` maps to `ground_truth_m`.
     virtual bool calibrateThermalStaticOffset(double ground_truth_m, double measured_m,
                                               double* out_dd_static_px = nullptr) = 0;
+    // Two-point per-unit calibration (solves both dd_static_1280_px and
+    // dd_slope1_px_per_c across two distinct active temperatures).
+    virtual bool recordThermalCalibrationPoint(double ground_truth_m, double measured_m,
+                                               ThermalCalibrationPoint& out_pt) = 0;
+    virtual bool applyThermalTwoPointCalibration(const ThermalCalibrationPoint& p1,
+                                                 const ThermalCalibrationPoint& p2,
+                                                 std::string* why = nullptr) = 0;
+    virtual bool calibrateThermalTwoPoint(double t1_c, double gt1_m, double meas1_m,
+                                          double t2_c, double gt2_m, double meas2_m,
+                                          std::string* why = nullptr) = 0;
+    // Persist / clear the per-unit thermal parameters in module flash
+    // (protected tail of Factory calibration slot 0, verified with CRC-32 and
+    // FlashReader read-back check; saves optional log_f0.bin backup first).
+    virtual bool saveThermalCompensationToFlash(const std::string& backup_dir = "",
+                                                std::string* why = nullptr) = 0;
+    virtual bool eraseThermalCompensationFromFlash(const std::string& backup_dir = "",
+                                                 std::string* why = nullptr) = 0;
 };
 
 // Depth-sensor-specific option control.
