@@ -29,6 +29,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -3689,17 +3690,66 @@ bool updateFlashThermalSlotZero(const std::string& color_path,
         : esp876::eraseThermalRecordFromLog(new_log, &reason);
     if (!ok) return fail(reason);
 
+    std::string created_backup_dir;
     if (!backup_dir.empty()) {
         std::error_code ec;
-        std::filesystem::create_directories(backup_dir, ec);
-        if (ec || !saveBlob(backup_dir + "/log_f0.bin", log))
-            return fail("failed to write backup " + backup_dir + "/log_f0.bin; nothing flashed");
+        namespace fs = std::filesystem;
+        char stamp[32];
+        const std::time_t now = std::time(nullptr);
+        std::tm tm_now{};
+#if defined(_WIN32)
+        localtime_s(&tm_now, &now);
+#else
+        localtime_r(&now, &tm_now);
+#endif
+        std::strftime(stamp, sizeof(stamp), "%Y%m%d_%H%M%S", &tm_now);
+        const std::string serial = esp876::readUsbAttr(color_path, "serial");
+        const std::string tag = serial.empty() ? "unknown" : serial;
+        fs::path bdir = fs::path(backup_dir) / (std::string(stamp) + "_thermal_before_" + tag);
+        for (int suffix = 1; fs::exists(bdir, ec); ++suffix) {
+            bdir = fs::path(backup_dir) /
+                   (std::string(stamp) + "_" + std::to_string(suffix) + "_thermal_before_" + tag);
+        }
+        fs::create_directories(bdir, ec);
+        if (ec || !saveBlob((bdir / "log_f0.bin").string(), log))
+            return fail("failed to write backup " + (bdir / "log_f0.bin").string() + "; nothing flashed");
+        {
+            std::ofstream meta(bdir / "thermal_backup.txt");
+            if (meta.good()) {
+                meta << "timestamp=" << stamp << "\n"
+                     << "tool=libcndcam\n"
+                     << "serial=" << tag << "\n"
+                     << "before=" << esp876::describeThermalLogTail(log) << "\n"
+                     << "after=" << esp876::formatThermalConfigSummary(cfg_to_write) << "\n";
+            }
+        }
+        created_backup_dir = bdir.string();
     }
 
     using W = esp876::FlashReader::WriteResult;
     const W res = fr.writeFile(log_file, log, new_log);
     if (res != W::kOk)
         return fail("flash write/verify failed (code " + std::to_string(static_cast<int>(res)) + ")");
+    if (!backup_dir.empty()) {
+        namespace fs = std::filesystem;
+        char stamp[32];
+        const std::time_t now = std::time(nullptr);
+        std::tm tm_now{};
+#if defined(_WIN32)
+        localtime_s(&tm_now, &now);
+#else
+        localtime_r(&now, &tm_now);
+#endif
+        std::strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S", &tm_now);
+        const std::string serial = esp876::readUsbAttr(color_path, "serial");
+        std::ofstream hist(fs::path(backup_dir) / "thermal_history.log", std::ios::app);
+        if (hist.good()) {
+            hist << stamp << " | tool=libcndcam | serial=" << (serial.empty() ? "unknown" : serial)
+                 << " | before={" << esp876::describeThermalLogTail(log) << "}"
+                 << " | after={" << esp876::formatThermalConfigSummary(cfg_to_write) << "}"
+                 << " | backup=" << created_backup_dir << "\n";
+        }
+    }
     forgetCalibrationSlots(color_path);
     return true;
 }

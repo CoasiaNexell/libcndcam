@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <utility>
@@ -388,6 +389,31 @@ inline bool eraseThermalRecordFromLog(std::vector<std::uint8_t>& log_blob,
     }
     std::memset(dst, 0, kFlashThermalRecordSize);
     return true;
+}
+
+inline std::string formatThermalConfigSummary(const ThermalDepthConfig* cfg) {
+    if (!cfg) return "ERASED/BLANK";
+    char buf[256];
+    std::snprintf(buf, sizeof(buf),
+                  "enabled=%d slope1=%.6f dd_static=%.6f t_cal=%.2f t_knee=%.2f alpha_f=%.6e",
+                  cfg->enabled ? 1 : 0, cfg->dd_slope1_px_per_c, cfg->dd_static_1280_px,
+                  cfg->t_cal_c, cfg->t_knee_c, cfg->alpha_f_per_c);
+    return std::string(buf);
+}
+
+inline std::string describeThermalLogTail(const std::vector<std::uint8_t>& log_blob) {
+    if (log_blob.size() < static_cast<std::size_t>(kFlashThermalRecordOffset) + kFlashThermalRecordSize) {
+        return "UNAVAILABLE(small)";
+    }
+    const std::uint8_t* tail = log_blob.data() + kFlashThermalRecordOffset;
+    ThermalDepthConfig decoded{};
+    if (decodeThermalFlashRecord(tail, kFlashThermalRecordSize, decoded)) {
+        return formatThermalConfigSummary(&decoded);
+    }
+    if (detail::isErasedOrBlank(tail, kFlashThermalRecordSize)) {
+        return "BLANK(no CNDTHRM1)";
+    }
+    return "NON_BLANK_UNKNOWN";
 }
 
 } // namespace esp876

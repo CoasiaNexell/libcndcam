@@ -28,6 +28,7 @@
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <fstream>
 #include <regex>
 #include <algorithm>
 #include <string>
@@ -1231,18 +1232,59 @@ bool thermalWriteOrErase(const char* video_path,
         return true;
     }
 
+    std::string created_backup_dir;
+    std::string iso_stamp;
+    {
+        char ibuf[32];
+        const std::time_t now = std::time(nullptr);
+        std::strftime(ibuf, sizeof(ibuf), "%Y-%m-%d %H:%M:%S", std::localtime(&now));
+        iso_stamp = ibuf;
+    }
+    cndcam::ThermalDepthConfig written_cfg{};
+    const cndcam::ThermalDepthConfig* after_ptr = nullptr;
+    if (!a.erase) {
+        written_cfg = cndcam::getThermalHardwareProfileSpec(
+                          cndcam::ThermalHardwareProfile::CND100_Cased).defaults;
+        if (orig.size() >= kFlashThermalRecordOffset + kFlashThermalRecordSize) {
+            decodeThermalFlashRecord(orig.data() + kFlashThermalRecordOffset,
+                                     kFlashThermalRecordSize, written_cfg);
+        }
+        if (a.has_t_cal) written_cfg.t_cal_c = a.t_cal;
+        if (a.has_t_knee) written_cfg.t_knee_c = a.t_knee;
+        if (a.has_alpha_f) written_cfg.alpha_f_per_c = a.alpha_f;
+        written_cfg.dd_slope1_px_per_c = a.slope1;
+        written_cfg.dd_static_1280_px = a.dd_static;
+        written_cfg.enabled = true;
+        after_ptr = &written_cfg;
+    }
+
     if (!backup_root.empty()) {
         namespace fs = std::filesystem;
         char stamp[32];
         const std::time_t now = std::time(nullptr);
         std::strftime(stamp, sizeof(stamp), "%Y%m%d_%H%M%S", std::localtime(&now));
-        const fs::path bdir = fs::path(backup_root) / (std::string(stamp) + "_thermal_before_" + serial);
+        fs::path bdir = fs::path(backup_root) / (std::string(stamp) + "_thermal_before_" + serial);
         std::error_code ec;
+        for (int suffix = 1; fs::exists(bdir, ec); ++suffix) {
+            bdir = fs::path(backup_root) /
+                   (std::string(stamp) + "_" + std::to_string(suffix) + "_thermal_before_" + serial);
+        }
         fs::create_directories(bdir, ec);
         if (!saveBlob(bdir.string(), "log_f0.bin", orig)) {
             std::printf("  refused: cannot save backup to %s\n", bdir.c_str());
             return false;
         }
+        {
+            std::ofstream meta(bdir / "thermal_backup.txt");
+            if (meta.good()) {
+                meta << "timestamp=" << stamp << "\n"
+                     << "tool=cndcam_esp876_xu_probe\n"
+                     << "serial=" << serial << "\n"
+                     << "before=" << describeThermalLogTail(orig) << "\n"
+                     << "after=" << formatThermalConfigSummary(after_ptr) << "\n";
+            }
+        }
+        created_backup_dir = bdir.string();
         std::printf("  backup        %s/log_f0.bin\n", bdir.c_str());
     }
 
@@ -1250,6 +1292,15 @@ bool thermalWriteOrErase(const char* video_path,
     const auto r = fr.writeFile(log_f0, orig, next);
     using W = FlashReader::WriteResult;
     if (r == W::kOk) {
+        if (!backup_root.empty()) {
+            std::ofstream hist(std::filesystem::path(backup_root) / "thermal_history.log", std::ios::app);
+            if (hist.good()) {
+                hist << iso_stamp << " | tool=cndcam_esp876_xu_probe | serial=" << serial
+                     << " | before={" << describeThermalLogTail(orig) << "}"
+                     << " | after={" << formatThermalConfigSummary(after_ptr) << "}"
+                     << " | backup=" << created_backup_dir << "\n";
+            }
+        }
         std::printf("  written, log_f0 read back equal\n");
         return true;
     }
