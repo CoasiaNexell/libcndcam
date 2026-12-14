@@ -45,6 +45,8 @@ add_executable(esp876_xu_probe ${_XU_PROBE_SOURCES})
 set_target_properties(esp876_xu_probe PROPERTIES OUTPUT_NAME cndcam_esp876_xu_probe)
 target_include_directories(esp876_xu_probe PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../../cndcam_core/include
+    ${CMAKE_BINARY_DIR}/cndcam_core/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../cndcam_depthcam/include
     ${CMAKE_CURRENT_SOURCE_DIR}/../../cndcam_depthcam/src
     ${_XU_PROBE_ESP876})
 if(CNDCAM_ESP876_LAYOUT_LIB AND EXISTS "${CNDCAM_ESP876_LAYOUT_LIB}")

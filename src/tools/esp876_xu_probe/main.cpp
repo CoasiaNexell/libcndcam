@@ -19,6 +19,7 @@
 // only -- there is no write path in FlashReader and none planned.
 #include "backends/esp876/esp876_depth.hpp"
 #include "backends/esp876/esp876_flash.hpp"
+#include "backends/esp876/esp876_thermal_comp.hpp"
 #include "backends/esp876/esp876_xu.hpp"
 
 #include <cerrno>
@@ -1094,6 +1095,168 @@ bool espcalWrite(const char* video_path, const std::string& run_arg, const std::
     return r == S::kOk;
 }
 
+struct ThermalArgs {
+    bool info = false;
+    bool write = false;
+    bool erase = false;
+    double slope1 = 0.0;
+    double dd_static = 0.0;
+    bool has_t_cal = false;
+    double t_cal = 0.0;
+    bool has_t_knee = false;
+    double t_knee = 0.0;
+    bool has_alpha_f = false;
+    double alpha_f = 0.0;
+};
+
+bool readThermalLogF0(const char* video_path,
+                      cndcam::esp876::FlashReader& fr,
+                      std::vector<std::uint8_t>& out_blob) {
+    using namespace cndcam::esp876;
+    if (!fr.open(video_path)) {
+        std::printf("  open(%s) failed: %s\n", video_path, std::strerror(fr.lastError()));
+        return false;
+    }
+    const layout::CalibFile log_f0{layout::Region::kCalibration, layout::CalibGroup::kFactory, 0};
+    std::uint32_t recorded = 0;
+    if (!fr.fileLength(log_f0, recorded) || recorded == 0) {
+        std::printf("  log_f0 unavailable on this module (%s)\n", std::strerror(fr.lastError()));
+        return false;
+    }
+    if (!fr.read(log_f0, 0, recorded, out_blob) || out_blob.size() != recorded) {
+        std::printf("  log_f0 read failed (%s)\n", std::strerror(fr.lastError()));
+        return false;
+    }
+    return true;
+}
+
+bool thermalInfo(const char* video_path) {
+    using namespace cndcam::esp876;
+    FlashReader fr;
+    std::vector<std::uint8_t> blob;
+    if (!readThermalLogF0(video_path, fr, blob)) return false;
+
+    const std::string serial = readUsbAttr(video_path, "serial");
+    std::printf("  serial        %s\n", serial.empty() ? "?" : serial.c_str());
+    std::printf("  log_f0        %zu B (thermal offset %u..%u)\n", blob.size(),
+                kFlashThermalRecordOffset,
+                static_cast<unsigned>(kFlashThermalRecordOffset + kFlashThermalRecordSize));
+
+    auto cfg = cndcam::getThermalHardwareProfileSpec(
+                   cndcam::ThermalHardwareProfile::CND100_Cased).defaults;
+    if (blob.size() < kFlashThermalRecordOffset + kFlashThermalRecordSize) {
+        std::printf("  record        unavailable (log_f0 too small)\n");
+        return false;
+    }
+    const std::uint8_t* tail = blob.data() + kFlashThermalRecordOffset;
+    if (decodeThermalFlashRecord(tail, kFlashThermalRecordSize, cfg)) {
+        std::printf("  record        PRESENT (magic CNDTHRM1 v%u)\n", kFlashThermalVersion);
+        std::printf("  enabled       %s\n", cfg.enabled ? "yes" : "no");
+        std::printf("  t_cal_c       %.4f\n", cfg.t_cal_c);
+        std::printf("  t_knee_c      %.4f\n", cfg.t_knee_c);
+        std::printf("  alpha_f_per_c %.6e\n", cfg.alpha_f_per_c);
+        std::printf("  dd_slope1     %.6f px/C\n", cfg.dd_slope1_px_per_c);
+        std::printf("  dd_static     %.6f px (at 1280)\n", cfg.dd_static_1280_px);
+    } else if (detail::isErasedOrBlank(tail, kFlashThermalRecordSize)) {
+        std::printf("  record        NOT SET (tail bytes blank; using built-in CND100 default)\n");
+        std::printf("  default_t_cal %.4f\n", cfg.t_cal_c);
+        std::printf("  default_knee  %.4f\n", cfg.t_knee_c);
+        std::printf("  default_alpha %.6e\n", cfg.alpha_f_per_c);
+        std::printf("  default_s1    %.6f px/C\n", cfg.dd_slope1_px_per_c);
+        std::printf("  default_stat  %.6f px (at 1280)\n", cfg.dd_static_1280_px);
+    } else {
+        std::printf("  record        NON-BLANK UNKNOWN DATA at %u..%u (refusing overwrite)\n",
+                    kFlashThermalRecordOffset,
+                    static_cast<unsigned>(kFlashThermalRecordOffset + kFlashThermalRecordSize));
+    }
+    return true;
+}
+
+bool thermalWriteOrErase(const char* video_path,
+                         const ThermalArgs& a,
+                         const std::string& backup_root,
+                         const std::string& want_serial,
+                         bool commit) {
+    using namespace cndcam::esp876;
+    const std::string serial = readUsbAttr(video_path, "serial");
+    if (serial.empty() || serial != want_serial) {
+        std::printf("  module serial %s, --serial %s: not the module named\n",
+                    serial.empty() ? "?" : serial.c_str(), want_serial.c_str());
+        return false;
+    }
+
+    FlashReader fr;
+    std::vector<std::uint8_t> orig;
+    if (!readThermalLogF0(video_path, fr, orig)) return false;
+
+    std::vector<std::uint8_t> next = orig;
+    std::string why;
+    if (a.erase) {
+        if (!eraseThermalRecordFromLog(next, &why)) {
+            std::printf("  refused: %s\n", why.c_str());
+            return false;
+        }
+        std::printf("  action        erase CNDTHRM1 record at log_f0+%u\n",
+                    kFlashThermalRecordOffset);
+    } else {
+        auto cfg = cndcam::getThermalHardwareProfileSpec(
+                       cndcam::ThermalHardwareProfile::CND100_Cased).defaults;
+        if (orig.size() >= kFlashThermalRecordOffset + kFlashThermalRecordSize) {
+            decodeThermalFlashRecord(orig.data() + kFlashThermalRecordOffset,
+                                     kFlashThermalRecordSize, cfg);
+        }
+        if (a.has_t_cal) cfg.t_cal_c = a.t_cal;
+        if (a.has_t_knee) cfg.t_knee_c = a.t_knee;
+        if (a.has_alpha_f) cfg.alpha_f_per_c = a.alpha_f;
+        cfg.dd_slope1_px_per_c = a.slope1;
+        cfg.dd_static_1280_px = a.dd_static;
+        cfg.enabled = true;
+        if (!patchLogWithThermalRecord(next, cfg, &why)) {
+            std::printf("  refused: %s\n", why.c_str());
+            return false;
+        }
+        std::printf("  action        write CNDTHRM1 (slope1=%.6f px/C, dd_static=%.6f px, "
+                    "t_cal=%.2f C, t_knee=%.2f C, alpha_f=%.3e)\n",
+                    cfg.dd_slope1_px_per_c, cfg.dd_static_1280_px,
+                    cfg.t_cal_c, cfg.t_knee_c, cfg.alpha_f_per_c);
+    }
+
+    int changed = 0;
+    for (std::size_t i = 0; i < next.size(); ++i) changed += (next[i] != orig[i]);
+    std::printf("  log_f0        %zu B, %d byte(s) would change (fnv1a %08X -> %08X)\n",
+                orig.size(), changed, fnv1a(orig), fnv1a(next));
+
+    if (!commit) {
+        std::printf("  dry run: nothing written (add --commit)\n");
+        return true;
+    }
+
+    if (!backup_root.empty()) {
+        namespace fs = std::filesystem;
+        char stamp[32];
+        const std::time_t now = std::time(nullptr);
+        std::strftime(stamp, sizeof(stamp), "%Y%m%d_%H%M%S", std::localtime(&now));
+        const fs::path bdir = fs::path(backup_root) / (std::string(stamp) + "_thermal_before_" + serial);
+        std::error_code ec;
+        fs::create_directories(bdir, ec);
+        if (!saveBlob(bdir.string(), "log_f0.bin", orig)) {
+            std::printf("  refused: cannot save backup to %s\n", bdir.c_str());
+            return false;
+        }
+        std::printf("  backup        %s/log_f0.bin\n", bdir.c_str());
+    }
+
+    const layout::CalibFile log_f0{layout::Region::kCalibration, layout::CalibGroup::kFactory, 0};
+    const auto r = fr.writeFile(log_f0, orig, next);
+    using W = FlashReader::WriteResult;
+    if (r == W::kOk) {
+        std::printf("  written, log_f0 read back equal\n");
+        return true;
+    }
+    std::printf("  write failed (result %d)\n", static_cast<int>(r));
+    return false;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1115,6 +1278,7 @@ int main(int argc, char** argv) {
     SlotWriteArgs sw_args;
     bool slot_write = false;
     std::string espcal_run, backup_root;
+    ThermalArgs thermal_args;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--dev" && i + 1 < argc) dev = argv[++i];
@@ -1144,6 +1308,25 @@ int main(int argc, char** argv) {
             sw_args.new_dir = argv[++i];
         }
         else if (a == "--espcal-write" && i + 1 < argc) espcal_run = argv[++i];
+        else if (a == "--thermal-info") thermal_args.info = true;
+        else if (a == "--thermal-write" && i + 2 < argc) {
+            thermal_args.write = true;
+            thermal_args.slope1 = std::atof(argv[++i]);
+            thermal_args.dd_static = std::atof(argv[++i]);
+        }
+        else if (a == "--thermal-erase") thermal_args.erase = true;
+        else if (a == "--t-cal" && i + 1 < argc) {
+            thermal_args.has_t_cal = true;
+            thermal_args.t_cal = std::atof(argv[++i]);
+        }
+        else if (a == "--t-knee" && i + 1 < argc) {
+            thermal_args.has_t_knee = true;
+            thermal_args.t_knee = std::atof(argv[++i]);
+        }
+        else if (a == "--alpha-f" && i + 1 < argc) {
+            thermal_args.has_alpha_f = true;
+            thermal_args.alpha_f = std::atof(argv[++i]);
+        }
         else if (a == "--backup" && i + 1 < argc) backup_root = argv[++i];
         else if (a == "--serial" && i + 1 < argc) fw_args.serial = argv[++i];
         else if (a == "--commit") fw_args.commit = true;
@@ -1195,6 +1378,12 @@ int main(int argc, char** argv) {
                         "                      write an eSPCalibrator run's tables to their slot: only a\n"
                         "                      completed, QC-passed run made with b_write_buffer_to_flash:\n"
                         "                      false; the slot's current files are saved to <dir> first\n"
+                        "  --thermal-info      read log_f0+3840 and print Flash thermal compensation record\n"
+                        "  --thermal-write <slope1> <dd_static> [--t-cal C --t-knee C --alpha-f F]\n"
+                        "                      --serial <S> [--backup <dir> --commit]\n"
+                        "                      write per-unit 2-point thermal parameters to log_f0+3840\n"
+                        "  --thermal-erase --serial <S> [--backup <dir> --commit]\n"
+                        "                      erase the CNDTHRM1 record at log_f0+3840 back to zeros\n"
                         "  --depth-dev <node>  the depth pin for --z14; found from the control node's\n"
                         "                      module when omitted\n"
                         "  --recover-xu        rebind uvcvideo first, clearing a stale Extension Unit\n"
@@ -1286,6 +1475,17 @@ int main(int argc, char** argv) {
     if (slot_write) {
         std::printf("\n=== calibration slot write%s ===\n", fw_args.commit ? " (FLASH)" : " (dry run)");
         if (!slotWrite(dev.c_str(), sw_args, fw_args.serial, fw_args.commit)) return 1;
+    }
+    if (thermal_args.info) {
+        std::printf("\n=== thermal flash record ===\n");
+        if (!thermalInfo(dev.c_str())) return 1;
+    }
+    if (thermal_args.write || thermal_args.erase) {
+        std::printf("\n=== thermal flash %s%s ===\n",
+                    thermal_args.erase ? "erase" : "write",
+                    fw_args.commit ? " (FLASH)" : " (dry run)");
+        if (!thermalWriteOrErase(dev.c_str(), thermal_args, backup_root,
+                                 fw_args.serial, fw_args.commit)) return 1;
     }
 
     {
