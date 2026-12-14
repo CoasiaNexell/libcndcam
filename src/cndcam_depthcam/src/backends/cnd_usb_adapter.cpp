@@ -7,6 +7,7 @@
 #include "esp876/esp876_controls_win.hpp"
 #include "esp876/esp876_depth.hpp"
 #include "esp876/esp876_flash.hpp"
+#include "esp876/esp876_thermal_comp.hpp"
 #include "esp876/esp876_xu.hpp"
 #include "frame_internal.hpp"
 
@@ -20,6 +21,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -735,6 +737,59 @@ CndUsbAdapter::~CndUsbAdapter() { close(); }
 
 #if defined(__linux__) || defined(_WIN32)
 namespace {
+bool readModuleTemperature(const esp876::XuDevice& xu, double& celsius);
+
+esp876::ThermalCompModel toThermalCompModel(const ThermalDepthConfig& cfg) {
+    esp876::ThermalCompModel m;
+    m.enabled = cfg.enabled;
+    m.t_cal_c = cfg.t_cal_c;
+    m.t_knee_c = cfg.t_knee_c;
+    m.alpha_f_per_c = cfg.alpha_f_per_c;
+    m.dd_slope1_px_per_c = cfg.dd_slope1_px_per_c;
+    m.dd_slope2_px_per_c2 = cfg.dd_slope2_px_per_c2;
+    m.dd_static_1280_px = cfg.dd_static_1280_px;
+    m.reference_fx_px = cfg.reference_fx_px;
+    m.t_min_clamp_c = cfg.t_min_clamp_c;
+    m.t_max_clamp_c = cfg.t_max_clamp_c;
+    m.distance_lut = cfg.distance_lut;
+    return m;
+}
+
+bool parseEnvBool(const char* name, bool& out) {
+    const std::string raw = detail::environmentVariable(name);
+    if (raw.empty()) return false;
+    std::string lower;
+    lower.reserve(raw.size());
+    for (unsigned char c : raw)
+        lower.push_back(static_cast<char>(std::tolower(c)));
+    if (lower == "0" || lower == "false" || lower == "off" || lower == "no" || lower == "disabled") {
+        out = false;
+        return true;
+    }
+    if (lower == "1" || lower == "true" || lower == "on" || lower == "yes" || lower == "enabled") {
+        out = true;
+        return true;
+    }
+    return false;
+}
+
+bool parseEnvDouble(const char* name, double& out) {
+    const std::string raw = detail::environmentVariable(name);
+    if (raw.empty()) return false;
+    char* end = nullptr;
+    const double v = std::strtod(raw.c_str(), &end);
+    if (end == raw.c_str() || !std::isfinite(v)) return false;
+    out = v;
+    return true;
+}
+
+void applyThermalEnvOverrides(ThermalDepthConfig& cfg) {
+    parseEnvBool("CNDCAM_THERMAL_COMP", cfg.enabled);
+    parseEnvDouble("CNDCAM_THERMAL_TCAL", cfg.t_cal_c);
+    parseEnvDouble("CNDCAM_THERMAL_SLOPE1", cfg.dd_slope1_px_per_c);
+    parseEnvDouble("CNDCAM_THERMAL_STATIC_DD", cfg.dd_static_1280_px);
+}
+
 // IChipRectification for the running mode: its slot as stored, and how the
 // chip's right-eye homography registers encode it.
 //
@@ -894,13 +949,98 @@ struct CndUsbAdapter::XuTransport {
     // supported path -- so requesting a disparity mode is refused rather than
     // silently producing garbage.
     std::vector<std::uint8_t> zd_table;
+    std::vector<std::uint8_t> zd_base_table;
+    std::vector<std::uint16_t> z14_comp_lut;
 
     Intrinsics intr{};
+    Intrinsics intr_base{};
     // Stereo baseline of the running mode's calibration, published as
     // Frame::disparity_baseline_m so callers can turn depth back into
     // disparity (Z = fx * B / d). 0 when no calibration was found.
     double baseline_m = 0.0;
     std::uint64_t seq = 0;
+
+    mutable std::mutex thermal_mutex;
+    ThermalDepthConfig thermal_cfg{};
+    bool thermal_temp_valid = false;
+    bool thermal_dirty = true;
+    double thermal_temp_c = 0.0;
+    double thermal_lut_temp_c = 0.0;
+    std::size_t thermal_lut_rebuilds = 0;
+    bool thermal_has_poll = false;
+    std::chrono::steady_clock::time_point thermal_last_poll{};
+
+    void rebuildThermalLutsLocked(double temp_c) {
+        const esp876::ThermalCompModel model = toThermalCompModel(thermal_cfg);
+        intr = intr_base;
+        const bool can_apply =
+            thermal_cfg.enabled && thermal_temp_valid && intr_base.fx > 0.0 && baseline_m > 0.0;
+        if (!can_apply) {
+            if (!zd_base_table.empty()) {
+                zd_table = zd_base_table;
+            } else if (intr_base.fx > 0.0 && baseline_m > 0.0) {
+                esp876::ThermalCompModel off;
+                off.enabled = false;
+                esp876::buildCompensatedZdTable(intr_base.fx, baseline_m, temp_c, off, zd_table);
+            }
+            z14_comp_lut.clear();
+            thermal_lut_temp_c = temp_c;
+            thermal_dirty = false;
+            return;
+        }
+        const double fscale = esp876::thermalFocalScale(temp_c, model);
+        intr.fx = intr_base.fx * fscale;
+        intr.fy = intr_base.fy * fscale;
+        esp876::buildCompensatedZdTable(intr_base.fx, baseline_m, temp_c, model, zd_table);
+        esp876::buildZ14CompLut(intr_base.fx, baseline_m, temp_c, model, z14_comp_lut);
+        thermal_lut_temp_c = temp_c;
+        thermal_dirty = false;
+        ++thermal_lut_rebuilds;
+    }
+
+    void initThermalCompensation(bool load_env) {
+        bool should_poll = false;
+        {
+            std::lock_guard<std::mutex> lk(thermal_mutex);
+            if (load_env) applyThermalEnvOverrides(thermal_cfg);
+            should_poll = thermal_cfg.enabled && intr_base.fx > 0.0 && baseline_m > 0.0;
+        }
+        double polled_c = 0.0;
+        const bool got_temp = should_poll && readModuleTemperature(xu, polled_c);
+        const auto now = std::chrono::steady_clock::now();
+        std::lock_guard<std::mutex> lk(thermal_mutex);
+        if (got_temp) {
+            thermal_temp_c = polled_c;
+            thermal_temp_valid = true;
+            thermal_last_poll = now;
+            thermal_has_poll = true;
+        }
+        thermal_dirty = true;
+        rebuildThermalLutsLocked(thermal_temp_c);
+    }
+
+    void pollThermalIfDue() {
+        {
+            std::lock_guard<std::mutex> lk(thermal_mutex);
+            if (!thermal_cfg.enabled || intr_base.fx <= 0.0 || baseline_m <= 0.0) return;
+            const int poll_ms = std::max(50, thermal_cfg.poll_interval_ms);
+            if (thermal_has_poll && !thermal_dirty) {
+                const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - thermal_last_poll).count();
+                if (elapsed < poll_ms) return;
+            }
+        }
+        double polled_c = 0.0;
+        const bool ok = readModuleTemperature(xu, polled_c);
+        const auto now = std::chrono::steady_clock::now();
+        std::lock_guard<std::mutex> lk(thermal_mutex);
+        thermal_last_poll = now;
+        thermal_has_poll = true;
+        if (ok) {
+            thermal_temp_c = polled_c;
+            thermal_temp_valid = true;
+        }
+    }
     bool open_flag = false;
     // Whether active_mode's pins are streaming. open() leaves this false and
     // the first grab() or setCaptureMode() starts them: see openXu().
@@ -2660,15 +2800,18 @@ bool CndUsbAdapter::openXu(const OpenParams& params) {
     // Z16 in millimetres, which is what Z14 already is. The camera model is a
     // separate question from the depth values: depth is correct millimetres
     // either way, and fx/cx are what a point cloud or a hover readout needs.
-    xu->intr = Intrinsics{};
-    xu->intr.width = chosen->depth_width;
-    xu->intr.height = chosen->depth_height;
-    xu->intr.depth_scale = 0.001;
-    xu->intr.distortion_model = DistortionModel::None;   // rectified output
+    xu->intr_base = Intrinsics{};
+    xu->intr_base.width = chosen->depth_width;
+    xu->intr_base.height = chosen->depth_height;
+    xu->intr_base.depth_scale = 0.001;
+    xu->intr_base.distortion_model = DistortionModel::None;   // rectified output
     const bool have_model = cameraModelForMode(xu->color_path, chosen->depth_width,
-                                               chosen->depth_height, xu->intr, xu->zd_table,
-                                               xu->baseline_m);
+                                               chosen->depth_height, xu->intr_base,
+                                               xu->zd_base_table, xu->baseline_m);
+    xu->intr = xu->intr_base;
+    xu->zd_table = xu->zd_base_table;
     loadChipRectification(xu->color_path, *chosen, xu->chip);
+    xu->initThermalCompensation(/*load_env=*/true);
     if (!have_model) {
         std::cout << "[CndUsbAdapter] no camera model on this transport (fx=0). The module's"
                      " flash holds one and is normally read here, so this means the read"
@@ -2690,6 +2833,16 @@ bool CndUsbAdapter::openXu(const OpenParams& params) {
               << " calibration=" << toString(xu->intr.calibration_source)
               << " firmware=" << (firmware_version_.empty() ? "?" : firmware_version_)
               << " (streams on first grab)" << std::endl;
+    if (have_model) {
+        if (!xu->thermal_cfg.enabled) {
+            std::cout << "[CndUsbAdapter] thermal comp: disabled (CNDCAM_THERMAL_COMP=0)" << std::endl;
+        } else if (xu->thermal_temp_valid) {
+            std::cout << "[CndUsbAdapter] thermal comp: active T=" << xu->thermal_temp_c
+                      << "C Tcal=" << xu->thermal_cfg.t_cal_c
+                      << "C fx=" << xu->intr_base.fx << "->" << xu->intr.fx
+                      << " dd_static=" << xu->thermal_cfg.dd_static_1280_px << "px" << std::endl;
+        }
+    }
     xu_ = std::move(xu);
     width_ = chosen->colour_width;
     height_ = chosen->colour_height;
@@ -2802,6 +2955,7 @@ bool CndUsbAdapter::grabImpl(Frame& out) {
     if (!is_open_) return false;
 #if defined(__linux__) || defined(_WIN32)
     if (xu_) {
+        xu_->pollThermalIfDue();
         const CaptureModeInfo* mode = xu_->findMode(xu_->active_mode);
         const bool want_colour = mode ? mode->has_colour : true;
 
@@ -2997,14 +3151,35 @@ bool CndUsbAdapter::grabImpl(Frame& out) {
         }
 
         cv::Mat depth(dh, dw, CV_16UC1);
-        if (!esp876::decodeDepthToZ16(ddata, dbytes, xu_->format, dw, dh,
-                                      xu_->zd_table.empty() ? nullptr : xu_->zd_table.data(),
-                                      depth.ptr<std::uint16_t>())) {
-            CNDCAM_LOG_WARN("CndUsbAdapter", "depth decode failed (" << dbytes << " bytes for " << dw
-                      << "x" << dh << ")");
-            xu_->color_node.requeue(ci);
-            xu_->depth_node.requeue(di);
-            return false;
+        Intrinsics frame_intr{};
+        double frame_baseline_m = 0.0;
+        {
+            std::lock_guard<std::mutex> lk(xu_->thermal_mutex);
+            if (xu_->thermal_temp_valid && xu_->intr_base.fx > 0.0 && xu_->baseline_m > 0.0) {
+                const bool temp_shifted = xu_->thermal_cfg.enabled &&
+                    (xu_->z14_comp_lut.empty() ||
+                     std::abs(xu_->thermal_temp_c - xu_->thermal_lut_temp_c) >=
+                         std::max(0.0, xu_->thermal_cfg.lut_hysteresis_c));
+                if (xu_->thermal_dirty || temp_shifted)
+                    xu_->rebuildThermalLutsLocked(xu_->thermal_temp_c);
+            }
+            if (!esp876::decodeDepthToZ16(ddata, dbytes, xu_->format, dw, dh,
+                                          xu_->zd_table.empty() ? nullptr : xu_->zd_table.data(),
+                                          depth.ptr<std::uint16_t>())) {
+                CNDCAM_LOG_WARN("CndUsbAdapter", "depth decode failed (" << dbytes << " bytes for " << dw
+                          << "x" << dh << ")");
+                xu_->color_node.requeue(ci);
+                xu_->depth_node.requeue(di);
+                return false;
+            }
+            if (xu_->format == esp876::DepthFormat::kZ14 && xu_->thermal_cfg.enabled &&
+                !xu_->z14_comp_lut.empty()) {
+                esp876::applyZ14CompLut(depth.ptr<std::uint16_t>(),
+                                        static_cast<std::size_t>(dw) * static_cast<std::size_t>(dh),
+                                        xu_->z14_comp_lut);
+            }
+            frame_intr = xu_->intr;
+            frame_baseline_m = xu_->baseline_m;
         }
 
         xu_->color_node.requeue(ci);
@@ -3013,8 +3188,8 @@ bool CndUsbAdapter::grabImpl(Frame& out) {
 
         detail::wrapFrame(out, std::move(color), PixelFormat::BGR8, std::move(depth),
                           PixelFormat::Z16, std::move(color_right));
-        out.intrinsics = xu_->intr;
-        out.disparity_baseline_m = xu_->baseline_m;
+        out.intrinsics = frame_intr;
+        out.disparity_baseline_m = frame_baseline_m;
         out.setCaptureMeta(
             static_cast<std::uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count()),
             xu_->seq++);
@@ -3025,7 +3200,15 @@ bool CndUsbAdapter::grabImpl(Frame& out) {
     return false;
 }
 
-Intrinsics CndUsbAdapter::intrinsics() const { return intr_; }
+Intrinsics CndUsbAdapter::intrinsics() const {
+#if defined(__linux__) || defined(_WIN32)
+    if (xu_) {
+        std::lock_guard<std::mutex> lk(xu_->thermal_mutex);
+        return xu_->intr;
+    }
+#endif
+    return intr_;
+}
 
 
 
@@ -3232,6 +3415,105 @@ bool CndUsbAdapter::readTemperature(double& celsius) {
     return readModuleTemperature(xu_->xu, celsius);
 #else
     (void)celsius;
+    return false;
+#endif
+}
+
+ThermalDepthConfig CndUsbAdapter::getThermalCompensationConfig() const {
+#if defined(__linux__) || defined(_WIN32)
+    if (xu_) {
+        std::lock_guard<std::mutex> lk(xu_->thermal_mutex);
+        return xu_->thermal_cfg;
+    }
+#endif
+    return ThermalDepthConfig{};
+}
+
+void CndUsbAdapter::setThermalCompensationConfig(const ThermalDepthConfig& cfg) {
+#if defined(__linux__) || defined(_WIN32)
+    if (!xu_) return;
+    double polled_c = 0.0;
+    bool need_initial_temp = false;
+    {
+        std::lock_guard<std::mutex> lk(xu_->thermal_mutex);
+        xu_->thermal_cfg = cfg;
+        xu_->thermal_dirty = true;
+        need_initial_temp = cfg.enabled && !xu_->thermal_temp_valid &&
+                            xu_->intr_base.fx > 0.0 && xu_->baseline_m > 0.0;
+    }
+    if (need_initial_temp && readModuleTemperature(xu_->xu, polled_c)) {
+        const auto now = std::chrono::steady_clock::now();
+        std::lock_guard<std::mutex> lk(xu_->thermal_mutex);
+        xu_->thermal_temp_c = polled_c;
+        xu_->thermal_temp_valid = true;
+        xu_->thermal_last_poll = now;
+        xu_->thermal_has_poll = true;
+    }
+    std::lock_guard<std::mutex> lk(xu_->thermal_mutex);
+    xu_->rebuildThermalLutsLocked(xu_->thermal_temp_c);
+    intr_ = xu_->intr;
+#else
+    (void)cfg;
+#endif
+}
+
+ThermalDepthStatus CndUsbAdapter::getThermalCompensationStatus() const {
+    ThermalDepthStatus st{};
+#if defined(__linux__) || defined(_WIN32)
+    if (!xu_) return st;
+    std::lock_guard<std::mutex> lk(xu_->thermal_mutex);
+    st.supported = (xu_->intr_base.fx > 0.0 && xu_->baseline_m > 0.0);
+    st.temperature_valid = xu_->thermal_temp_valid;
+    st.temperature_c = xu_->thermal_temp_c;
+    st.lut_temperature_c = xu_->thermal_lut_temp_c;
+    st.base_fx_px = xu_->intr_base.fx;
+    st.effective_fx_px = xu_->intr.fx;
+    st.baseline_m = xu_->baseline_m;
+    st.lut_rebuilds = xu_->thermal_lut_rebuilds;
+    st.active = st.supported && xu_->thermal_cfg.enabled && st.temperature_valid;
+    const esp876::ThermalCompModel model = toThermalCompModel(xu_->thermal_cfg);
+    if (st.active) {
+        st.focal_scale = esp876::thermalFocalScale(xu_->thermal_lut_temp_c, model);
+        st.disparity_shift_px =
+            esp876::thermalDisparityShiftPx(xu_->intr_base.fx, xu_->thermal_lut_temp_c, model);
+    }
+#endif
+    return st;
+}
+
+bool CndUsbAdapter::calibrateThermalStaticOffset(double ground_truth_m,
+                                                 double measured_m,
+                                                 double* out_dd_static_px) {
+#if defined(__linux__) || defined(_WIN32)
+    if (!xu_ || !xu_->open_flag) return false;
+    double polled_c = 0.0;
+    const bool got_temp = readModuleTemperature(xu_->xu, polled_c);
+    const auto now = std::chrono::steady_clock::now();
+    std::lock_guard<std::mutex> lk(xu_->thermal_mutex);
+    if (got_temp) {
+        xu_->thermal_temp_c = polled_c;
+        xu_->thermal_temp_valid = true;
+        xu_->thermal_last_poll = now;
+        xu_->thermal_has_poll = true;
+    }
+    if (!xu_->thermal_temp_valid || xu_->intr_base.fx <= 0.0 || xu_->baseline_m <= 0.0)
+        return false;
+    const esp876::ThermalCompModel model = toThermalCompModel(xu_->thermal_cfg);
+    double new_dd = 0.0;
+    if (!esp876::solveStaticDisparityOffsetPx(ground_truth_m, measured_m, xu_->intr_base.fx,
+                                              xu_->baseline_m, xu_->thermal_temp_c, model, new_dd)) {
+        return false;
+    }
+    xu_->thermal_cfg.dd_static_1280_px = new_dd;
+    xu_->thermal_dirty = true;
+    xu_->rebuildThermalLutsLocked(xu_->thermal_temp_c);
+    intr_ = xu_->intr;
+    if (out_dd_static_px) *out_dd_static_px = new_dd;
+    return true;
+#else
+    (void)ground_truth_m;
+    (void)measured_m;
+    (void)out_dd_static_px;
     return false;
 #endif
 }
@@ -3764,6 +4046,8 @@ void* CndUsbAdapter::queryCapability(std::string_view id) {
         if (id == IStereoStreamInfo::kId) return static_cast<IStereoStreamInfo*>(this);
         if (id == IDeviceInfo::kId) return static_cast<IDeviceInfo*>(this);
         if (id == IDeviceTemperature::kId) return static_cast<IDeviceTemperature*>(this);
+        if (id == IThermalDepthCompensation::kId)
+            return static_cast<IThermalDepthCompensation*>(this);
         if (id == IChipRectification::kId) return static_cast<IChipRectification*>(this);
         if (id == IChipCorrectionStore::kId) return static_cast<IChipCorrectionStore*>(this);
         return nullptr;
@@ -4160,12 +4444,24 @@ bool CndUsbAdapter::setCaptureMode(int id) {
         xu_->active_mode = id;
         xu_->chip = std::move(chip);
         if (m->has_depth) {
-            xu_->intr = model;
-            xu_->zd_table = std::move(zd);
-            xu_->baseline_m = baseline_m;
+            {
+                std::lock_guard<std::mutex> lk(xu_->thermal_mutex);
+                xu_->intr_base = model;
+                xu_->zd_base_table = std::move(zd);
+                xu_->intr = xu_->intr_base;
+                xu_->zd_table = xu_->zd_base_table;
+                xu_->baseline_m = baseline_m;
+                xu_->z14_comp_lut.clear();
+                xu_->thermal_dirty = true;
+            }
+            xu_->initThermalCompensation(/*load_env=*/false);
         } else {
-            xu_->intr.width = 0;     // no depth stream to describe
+            std::lock_guard<std::mutex> lk(xu_->thermal_mutex);
+            xu_->intr_base.width = 0;     // no depth stream to describe
+            xu_->intr_base.height = 0;
+            xu_->intr.width = 0;
             xu_->intr.height = 0;
+            xu_->z14_comp_lut.clear();
         }
         intr_ = xu_->intr;
         width_ = m->colour_width;

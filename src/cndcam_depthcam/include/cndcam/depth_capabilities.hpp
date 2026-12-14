@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace cndcam {
@@ -384,6 +385,57 @@ public:
     // Degrees Celsius. False when the device is not open or the sensor did not
     // answer.
     virtual bool readTemperature(double& /*celsius*/) { return false; }
+};
+
+/// Parameters for runtime temperature- and disparity-domain depth compensation.
+/// Default values reflect the empirical CND100 (eSP876) characterisation
+/// (linear focal expansion + piecewise vergence drift above t_knee_c).
+struct ThermalDepthConfig {
+    bool enabled = true;
+    double t_cal_c = 36.5;                // Nominal factory calibration temperature (degC)
+    double t_knee_c = 31.0;               // Vergence drift onset knee temperature (degC)
+    double alpha_f_per_c = 2.15e-4;       // Relative focal expansion (+215 ppm/degC)
+    double dd_slope1_px_per_c = 0.056;    // Linear vergence slope above knee at 1280px (px/degC)
+    double dd_slope2_px_per_c2 = 0.0;     // Optional quadratic vergence curvature (px/degC^2)
+    double dd_static_1280_px = 0.0;       // Per-unit / per-slot static disparity offset at 1280px (px)
+    double reference_fx_px = 556.3;       // 1280px reference fx used to scale disparity shifts
+    double t_min_clamp_c = 15.0;          // Safety temperature floor (degC)
+    double t_max_clamp_c = 65.0;          // Safety temperature ceiling (degC)
+    double lut_hysteresis_c = 0.25;       // Minimum |dT| before rebuilding lookup tables
+    int poll_interval_ms = 1000;          // Minimum module temperature poll period during grab (ms)
+    // Optional post-disparity piecewise-linear mapping {(measured_m, corrected_m)}.
+    std::vector<std::pair<double, double>> distance_lut;
+};
+
+struct ThermalDepthStatus {
+    bool supported = false;               // True when flash calibration & temperature path are ready
+    bool active = false;                  // True when LUT compensation is currently applied to frames
+    bool temperature_valid = false;       // True once a temperature sample succeeded
+    double temperature_c = 0.0;           // Latest module temperature (degC)
+    double lut_temperature_c = 0.0;       // Temperature used to build the active LUT
+    double focal_scale = 1.0;             // Current fx(T)/fx0 multiplier applied to intrinsics
+    double disparity_shift_px = 0.0;      // Current disparity shift subtracted from raw disparity (px)
+    double base_fx_px = 0.0;              // Uncompensated flash focal length fx0 (px)
+    double effective_fx_px = 0.0;         // Temperature-adjusted focal length fx(T) (px)
+    double baseline_m = 0.0;              // Stereo baseline (m)
+    std::size_t lut_rebuilds = 0;         // Number of LUT rebuilds since open / mode switch
+};
+
+// Runtime temperature- and disparity-domain Z accuracy compensation offered by
+// eSP876 XU depth cameras (CND100/CND110). Scales disparity LUTs and published
+// Frame::intrinsics::fx/fy continuously as module temperature drifts.
+class IThermalDepthCompensation {
+public:
+    static constexpr std::string_view kId = "cndcam.ThermalDepthCompensation";
+    virtual ~IThermalDepthCompensation() = default;
+    virtual ThermalDepthConfig getThermalCompensationConfig() const = 0;
+    virtual void setThermalCompensationConfig(const ThermalDepthConfig& cfg) = 0;
+    virtual ThermalDepthStatus getThermalCompensationStatus() const = 0;
+    // One-point distance calibration at the active mode and current temperature:
+    // adjusts dd_static_1280_px so a live measurement of `measured_m` at a
+    // known true distance `ground_truth_m` maps to `ground_truth_m`.
+    virtual bool calibrateThermalStaticOffset(double ground_truth_m, double measured_m,
+                                              double* out_dd_static_px = nullptr) = 0;
 };
 
 // Depth-sensor-specific option control.

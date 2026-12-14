@@ -91,7 +91,7 @@ cndcam_add_test_cases(cndcam_api_tests ${_external_cases})
 # helpers: no hardware, no engine, no CUDA. esp876_restore is the register
 # restore rule (header-only) against a simulated register file. depth_display_range is the
 # viewer's header-only depth colour range (apps/common/view_helpers.hpp).
-set(_internal_cases esp876_depth esp876_restore nsdnet_input_pack sgbm_cuda_limits portable_crt
+set(_internal_cases esp876_depth esp876_thermal_comp esp876_restore nsdnet_input_pack sgbm_cuda_limits portable_crt
     depth_display_range)
 set(_internal_extra_sources "")
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -118,7 +118,7 @@ set_property(SOURCE test_depth_display_range.cpp APPEND PROPERTY INCLUDE_DIRECTO
     ${CMAKE_CURRENT_SOURCE_DIR}/../../apps)
 set_property(SOURCE test_nsdnet_input_pack.cpp test_sgbm_cuda_limits.cpp APPEND PROPERTY INCLUDE_DIRECTORIES
     ${CMAKE_CURRENT_SOURCE_DIR}/../cndcam_calcdepth/src)
-foreach(_src test_esp876_depth.cpp test_esp876_restore.cpp test_esp876_strings.cpp test_esp876_write.cpp
+foreach(_src test_esp876_depth.cpp test_esp876_thermal_comp.cpp test_esp876_restore.cpp test_esp876_strings.cpp test_esp876_write.cpp
              test_esp876_descriptor.cpp ${_internal_extra_sources})
     set_property(SOURCE ${_src} APPEND PROPERTY INCLUDE_DIRECTORIES
         ${CMAKE_CURRENT_SOURCE_DIR}/../cndcam_depthcam/src)

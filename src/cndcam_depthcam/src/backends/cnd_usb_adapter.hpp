@@ -84,6 +84,7 @@ class CndUsbAdapter final : public IDepthCamera,
                           public IStereoStreamInfo,
                           public IDeviceInfo,
                           public IDeviceTemperature,
+                          public IThermalDepthCompensation,
                           public IChipRectification,
                           public IChipCorrectionStore {
 public:
@@ -171,6 +172,13 @@ public:
 
     // --- IDeviceTemperature (XU transport only) ---
     bool readTemperature(double& celsius) override;
+
+    // --- IThermalDepthCompensation (XU transport only) ---
+    ThermalDepthConfig getThermalCompensationConfig() const override;
+    void setThermalCompensationConfig(const ThermalDepthConfig& cfg) override;
+    ThermalDepthStatus getThermalCompensationStatus() const override;
+    bool calibrateThermalStaticOffset(double ground_truth_m, double measured_m,
+                                      double* out_dd_static_px = nullptr) override;
 
     // --- IChipRectification (XU transport, rectified modes) ---
     bool chipRectifyParams(StereoRectifyParams& out) override;
