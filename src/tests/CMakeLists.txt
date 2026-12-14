@@ -123,6 +123,8 @@ foreach(_src test_esp876_depth.cpp test_esp876_thermal_comp.cpp test_esp876_rest
     set_property(SOURCE ${_src} APPEND PROPERTY INCLUDE_DIRECTORIES
         ${CMAKE_CURRENT_SOURCE_DIR}/../cndcam_depthcam/src)
 endforeach()
+set_property(SOURCE test_esp876_thermal_comp.cpp APPEND PROPERTY INCLUDE_DIRECTORIES
+    ${CMAKE_CURRENT_SOURCE_DIR}/../cndcam_depthcam/include)
 if(COMMAND cndcam_copy_runtime_dlls)
     cndcam_copy_runtime_dlls(cndcam_internal_tests)
 endif()

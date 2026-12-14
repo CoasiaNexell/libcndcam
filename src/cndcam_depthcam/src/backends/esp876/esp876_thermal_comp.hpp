@@ -2,6 +2,7 @@
 // Copyright (c) 2026 CoAsia Nexell Co., Ltd.
 #pragma once
 
+#include "cndcam/depth_capabilities.hpp"
 #include "esp876_depth.hpp"
 
 #include <algorithm>
@@ -16,52 +17,28 @@ namespace esp876 {
 
 inline constexpr std::size_t kZ14LutEntries = 16384;   // 14-bit [0, 16383] mm
 
-/// Empirical disparity-domain thermal and static Z compensation model for
-/// eSP876 stereo depth modules (CND100/CND110).
-///
-/// Physical forward model at module temperature T:
-///   focal_scale(T) = 1 + alpha_f_per_c * (T - t_cal_c)
-///   d_raw(T)       = f_x0 * focal_scale(T) * B / Z_true + dd_px(T)
-/// where dd_px(T) scales by (fx0 / reference_fx_px) and combines:
-///   - static per-unit / per-slot disparity offset dd_static_1280_px
-///   - piecewise vergence onset above t_knee_c (~31 degC).
-struct ThermalCompModel {
-    bool enabled = true;
-    double t_cal_c = 36.5;
-    double t_knee_c = 31.0;
-    double alpha_f_per_c = 2.15e-4;
-    double dd_slope1_px_per_c = 0.056;
-    double dd_slope2_px_per_c2 = 0.0;
-    double dd_static_1280_px = 0.0;
-    double reference_fx_px = 556.3;
-    double t_min_clamp_c = 15.0;
-    double t_max_clamp_c = 65.0;
-    // Optional post-disparity piecewise-linear mapping {(measured_m, corrected_m)}.
-    std::vector<std::pair<double, double>> distance_lut;
-};
-
-inline double clampTemperature(double temp_c, const ThermalCompModel& m) {
+inline double clampTemperature(double temp_c, const ThermalDepthConfig& m) {
     if (!std::isfinite(temp_c)) return m.t_cal_c;
     const double lo = std::min(m.t_min_clamp_c, m.t_max_clamp_c);
     const double hi = std::max(m.t_min_clamp_c, m.t_max_clamp_c);
     return std::clamp(temp_c, lo, hi);
 }
 
-inline double thermalFocalScale(double temp_c, const ThermalCompModel& m) {
+inline double thermalFocalScale(double temp_c, const ThermalDepthConfig& m) {
     if (!m.enabled) return 1.0;
     const double t = clampTemperature(temp_c, m);
     const double s = 1.0 + m.alpha_f_per_c * (t - m.t_cal_c);
     return std::clamp(s, 0.5, 2.0);
 }
 
-inline double thermalResolutionScale(double fx0_px, const ThermalCompModel& m) {
+inline double thermalResolutionScale(double fx0_px, const ThermalDepthConfig& m) {
     if (fx0_px <= 0.0 || m.reference_fx_px <= 0.0) return 1.0;
     return fx0_px / m.reference_fx_px;
 }
 
 /// Disparity shift (pixels at fx0_px resolution) to subtract from raw
 /// hardware disparity so compensated depth tracks true object distance.
-inline double thermalDisparityShiftPx(double fx0_px, double temp_c, const ThermalCompModel& m) {
+inline double thermalDisparityShiftPx(double fx0_px, double temp_c, const ThermalDepthConfig& m) {
     if (!m.enabled) return 0.0;
     const double t = clampTemperature(temp_c, m);
     const double dt_t = std::max(0.0, t - m.t_knee_c);
@@ -102,7 +79,7 @@ inline std::uint16_t compensateFromDisparityPx(double raw_disparity_px,
                                                double fx0_px,
                                                double baseline_m,
                                                double temp_c,
-                                               const ThermalCompModel& m) {
+                                               const ThermalDepthConfig& m) {
     if (!(raw_disparity_px > 0.0) || !(fx0_px > 0.0) || !(baseline_m > 0.0)) return 0;
     const double focal_scale = thermalFocalScale(temp_c, m);
     const double dd_px = thermalDisparityShiftPx(fx0_px, temp_c, m);
@@ -122,7 +99,7 @@ inline std::uint16_t compensateFromDisparityPx(double raw_disparity_px,
 inline void buildCompensatedZdTable(double fx0_px,
                                     double baseline_m,
                                     double temp_c,
-                                    const ThermalCompModel& m,
+                                    const ThermalDepthConfig& m,
                                     std::vector<std::uint8_t>& out) {
     out.assign(kZdTableBytes, 0);
     if (!(fx0_px > 0.0) || !(baseline_m > 0.0)) return;
@@ -139,7 +116,7 @@ inline void buildCompensatedZdTable(double fx0_px,
 inline void buildZ14CompLut(double fx0_px,
                             double baseline_m,
                             double temp_c,
-                            const ThermalCompModel& m,
+                            const ThermalDepthConfig& m,
                             std::vector<std::uint16_t>& out) {
     out.assign(kZ14LutEntries, 0);
     const bool identity = !m.enabled || !(fx0_px > 0.0) || !(baseline_m > 0.0);
@@ -167,14 +144,13 @@ inline void applyZ14CompLut(std::uint16_t* depth_mm,
 }
 
 /// Updates dd_static_1280_px (1-point zeroing) so an observed `measured_m`
-/// at `temp_c` maps to `ground_truth_m`. Works both when compensation is active
-/// (incremental adjustment on top of current model) and when starting fresh.
+/// at `temp_c` maps to `ground_truth_m`.
 inline bool solveStaticDisparityOffsetPx(double ground_truth_m,
                                          double measured_m,
                                          double fx0_px,
                                          double baseline_m,
                                          double temp_c,
-                                         const ThermalCompModel& m,
+                                         const ThermalDepthConfig& m,
                                          double& out_dd_static_px) {
     if (!(ground_truth_m > 0.0) || !(measured_m > 0.0) ||
         !(fx0_px > 0.0) || !(baseline_m > 0.0)) {

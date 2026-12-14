@@ -2,7 +2,9 @@
 // Copyright (c) 2026 CoAsia Nexell Co., Ltd.
 #pragma once
 #include "cndcam/stereo_calibration.hpp"
+#include "cndcam/types.hpp"
 
+#include <array>
 #include <cstddef>
 #include <string_view>
 #include <utility>
@@ -387,18 +389,74 @@ public:
     virtual bool readTemperature(double& /*celsius*/) { return false; }
 };
 
+/// Physical housing configuration of a camera unit for thermal compensation.
+/// Cased production units and bare (open-frame / caseless) modules exhibit
+/// distinct thermal dissipation and mechanical drift characteristics.
+enum class ThermalEnclosure : int {
+    Cased = 0,       // Standard housing (production enclosed unit)
+    BareModule = 1,  // Caseless / open-frame module without housing
+};
+
+/// The 8 distinct hardware thermal profiles (4 camera models x 2 enclosures).
+/// Each profile maintains independent empirical thermal parameters.
+enum class ThermalHardwareProfile : int {
+    Unknown = -1,
+    CND100_Cased = 0,
+    CND100_BareModule = 1,
+    CND110_Cased = 2,
+    CND110_BareModule = 3,
+    CNS100_Cased = 4,
+    CNS100_BareModule = 5,
+    CNS101_Cased = 6,
+    CNS101_BareModule = 7,
+};
+
+inline constexpr std::size_t kThermalHardwareProfileCount = 8;
+
+inline std::string_view toString(ThermalEnclosure enclosure) {
+    switch (enclosure) {
+    case ThermalEnclosure::Cased: return "cased";
+    case ThermalEnclosure::BareModule: return "bare_module";
+    }
+    return "unknown";
+}
+
+inline std::string_view toString(ThermalHardwareProfile profile) {
+    switch (profile) {
+    case ThermalHardwareProfile::CND100_Cased: return "CND100_Cased";
+    case ThermalHardwareProfile::CND100_BareModule: return "CND100_BareModule";
+    case ThermalHardwareProfile::CND110_Cased: return "CND110_Cased";
+    case ThermalHardwareProfile::CND110_BareModule: return "CND110_BareModule";
+    case ThermalHardwareProfile::CNS100_Cased: return "CNS100_Cased";
+    case ThermalHardwareProfile::CNS100_BareModule: return "CNS100_BareModule";
+    case ThermalHardwareProfile::CNS101_Cased: return "CNS101_Cased";
+    case ThermalHardwareProfile::CNS101_BareModule: return "CNS101_BareModule";
+    case ThermalHardwareProfile::Unknown: break;
+    }
+    return "Unknown";
+}
+
+inline ThermalHardwareProfile resolveThermalHardwareProfile(DeviceModel model,
+                                                            ThermalEnclosure enclosure) {
+    const int idx = static_cast<int>(model) * 2 + static_cast<int>(enclosure);
+    if (idx < 0 || idx >= static_cast<int>(kThermalHardwareProfileCount))
+        return ThermalHardwareProfile::Unknown;
+    return static_cast<ThermalHardwareProfile>(idx);
+}
+
 /// Parameters for runtime temperature- and disparity-domain depth compensation.
-/// Default values reflect the empirical CND100 (eSP876) characterisation
-/// (linear focal expansion + piecewise vergence drift above t_knee_c).
+/// Default-constructed values are neutral/disabled; calibrated parameters are
+/// supplied per hardware configuration via getThermalHardwareProfileSpec().
 struct ThermalDepthConfig {
-    bool enabled = true;
-    double t_cal_c = 36.5;                // Nominal factory calibration temperature (degC)
-    double t_knee_c = 31.0;               // Vergence drift onset knee temperature (degC)
-    double alpha_f_per_c = 2.15e-4;       // Relative focal expansion (+215 ppm/degC)
-    double dd_slope1_px_per_c = 0.056;    // Linear vergence slope above knee at 1280px (px/degC)
+    ThermalHardwareProfile profile = ThermalHardwareProfile::Unknown;
+    bool enabled = false;
+    double t_cal_c = 0.0;                 // Nominal factory calibration temperature (degC)
+    double t_knee_c = 0.0;                // Vergence drift onset knee temperature (degC)
+    double alpha_f_per_c = 0.0;           // Relative focal expansion (1/degC)
+    double dd_slope1_px_per_c = 0.0;      // Linear vergence slope above knee at ref width (px/degC)
     double dd_slope2_px_per_c2 = 0.0;     // Optional quadratic vergence curvature (px/degC^2)
-    double dd_static_1280_px = 0.0;       // Per-unit / per-slot static disparity offset at 1280px (px)
-    double reference_fx_px = 556.3;       // 1280px reference fx used to scale disparity shifts
+    double dd_static_1280_px = 0.0;       // Per-unit / per-slot static disparity offset at ref width (px)
+    double reference_fx_px = 0.0;         // Reference fx used to scale disparity shifts
     double t_min_clamp_c = 15.0;          // Safety temperature floor (degC)
     double t_max_clamp_c = 65.0;          // Safety temperature ceiling (degC)
     double lut_hysteresis_c = 0.25;       // Minimum |dT| before rebuilding lookup tables
@@ -407,8 +465,76 @@ struct ThermalDepthConfig {
     std::vector<std::pair<double, double>> distance_lut;
 };
 
+struct ThermalHardwareProfileSpec {
+    ThermalHardwareProfile profile = ThermalHardwareProfile::Unknown;
+    DeviceModel model = DeviceModel::CND100;
+    ThermalEnclosure enclosure = ThermalEnclosure::Cased;
+    bool calibrated = false;              // True only once empirical thermal characterisation exists
+    ThermalDepthConfig defaults{};
+};
+
+inline ThermalHardwareProfileSpec makeCnd100CasedProfileSpec() {
+    ThermalHardwareProfileSpec s;
+    s.profile = ThermalHardwareProfile::CND100_Cased;
+    s.model = DeviceModel::CND100;
+    s.enclosure = ThermalEnclosure::Cased;
+    s.calibrated = true;
+    s.defaults.profile = ThermalHardwareProfile::CND100_Cased;
+    s.defaults.enabled = true;
+    s.defaults.t_cal_c = 36.5;
+    s.defaults.t_knee_c = 31.0;
+    s.defaults.alpha_f_per_c = 2.15e-4;       // +215 ppm/degC (6-unit empirical mean)
+    s.defaults.dd_slope1_px_per_c = 0.056;    // +0.056 px/degC vergence above 31 degC @ 1280px
+    s.defaults.dd_slope2_px_per_c2 = 0.0;
+    s.defaults.dd_static_1280_px = 0.0;
+    s.defaults.reference_fx_px = 556.3;
+    return s;
+}
+
+inline ThermalHardwareProfileSpec makeUncalibratedProfileSpec(ThermalHardwareProfile profile,
+                                                              DeviceModel model,
+                                                              ThermalEnclosure enclosure) {
+    ThermalHardwareProfileSpec s;
+    s.profile = profile;
+    s.model = model;
+    s.enclosure = enclosure;
+    s.calibrated = false;
+    s.defaults.profile = profile;
+    s.defaults.enabled = false;
+    return s;
+}
+
+/// Returns the registered configuration specification for any of the 8 hardware
+/// configurations (CND100/CND110/CNS100/CNS101 x Cased/BareModule).
+/// Currently only CND100_Cased is empirically characterised (calibrated=true).
+inline ThermalHardwareProfileSpec getThermalHardwareProfileSpec(ThermalHardwareProfile profile) {
+    switch (profile) {
+    case ThermalHardwareProfile::CND100_Cased:
+        return makeCnd100CasedProfileSpec();
+    case ThermalHardwareProfile::CND100_BareModule:
+        return makeUncalibratedProfileSpec(profile, DeviceModel::CND100, ThermalEnclosure::BareModule);
+    case ThermalHardwareProfile::CND110_Cased:
+        return makeUncalibratedProfileSpec(profile, DeviceModel::CND110, ThermalEnclosure::Cased);
+    case ThermalHardwareProfile::CND110_BareModule:
+        return makeUncalibratedProfileSpec(profile, DeviceModel::CND110, ThermalEnclosure::BareModule);
+    case ThermalHardwareProfile::CNS100_Cased:
+        return makeUncalibratedProfileSpec(profile, DeviceModel::CNS100, ThermalEnclosure::Cased);
+    case ThermalHardwareProfile::CNS100_BareModule:
+        return makeUncalibratedProfileSpec(profile, DeviceModel::CNS100, ThermalEnclosure::BareModule);
+    case ThermalHardwareProfile::CNS101_Cased:
+        return makeUncalibratedProfileSpec(profile, DeviceModel::CNS101, ThermalEnclosure::Cased);
+    case ThermalHardwareProfile::CNS101_BareModule:
+        return makeUncalibratedProfileSpec(profile, DeviceModel::CNS101, ThermalEnclosure::BareModule);
+    case ThermalHardwareProfile::Unknown:
+        break;
+    }
+    return ThermalHardwareProfileSpec{};
+}
+
 struct ThermalDepthStatus {
-    bool supported = false;               // True when flash calibration & temperature path are ready
+    ThermalHardwareProfile hardware_profile = ThermalHardwareProfile::Unknown;
+    bool profile_calibrated = false;      // True when the active hardware profile has empirical coefficients
+    bool supported = false;               // True when profile is calibrated, flash model & temp sensor ready
     bool active = false;                  // True when LUT compensation is currently applied to frames
     bool temperature_valid = false;       // True once a temperature sample succeeded
     double temperature_c = 0.0;           // Latest module temperature (degC)
@@ -421,9 +547,10 @@ struct ThermalDepthStatus {
     std::size_t lut_rebuilds = 0;         // Number of LUT rebuilds since open / mode switch
 };
 
-// Runtime temperature- and disparity-domain Z accuracy compensation offered by
-// eSP876 XU depth cameras (CND100/CND110). Scales disparity LUTs and published
-// Frame::intrinsics::fx/fy continuously as module temperature drifts.
+// Runtime temperature- and disparity-domain Z accuracy compensation offered for
+// empirically characterised hardware configurations (currently CND100_Cased).
+// Scales disparity LUTs and published Frame::intrinsics::fx/fy continuously
+// as module temperature drifts.
 class IThermalDepthCompensation {
 public:
     static constexpr std::string_view kId = "cndcam.ThermalDepthCompensation";
