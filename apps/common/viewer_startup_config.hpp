@@ -10,6 +10,7 @@ struct CnsStartupConfig {
     int left_camera = 101;
     int right_camera = 100;
     std::string depth_engine = "nsdnet";
+    float depth_threshold = 0.5f;
     // -1 (auto): the CNS session picks the mode matching width/height/fps from
     // the driver's list when it opens the camera. A number must be that mode.
     int sensor_mode = -1;

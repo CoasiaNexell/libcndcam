@@ -4,6 +4,7 @@
 #include "cndcam/detail/portable_crt.hpp"
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <initializer_list>
@@ -136,10 +137,19 @@ bool parseImpl(const cv::FileNode& root, ViewerStartupConfig& out, std::string& 
         const auto cns = startup["cns"];
         if (!cns.isNone()) {
             const std::string cp = path + ".cns";
-            if (!r.keys(cns, cp, {"left_camera", "right_camera", "depth_engine", "sensor_mode",
+            if (!r.keys(cns, cp, {"left_camera", "right_camera", "depth_engine", "depth_threshold", "sensor_mode",
                                  "width", "height", "fps", "auto_apply"}) ||
                 !r.choice(cns, "depth_engine", cp, "nsdnet", "sgbm", c.cns.depth_engine) ||
                 !r.boolean(cns, "auto_apply", cp, c.cns.auto_apply)) return false;
+            const auto threshold = cns["depth_threshold"];
+            if (!threshold.isNone()) {
+                if (!threshold.isInt() && !threshold.isReal())
+                    return r.fail(cp + ".depth_threshold must be a number in [0, 1]");
+                const double value = static_cast<double>(threshold);
+                if (!std::isfinite(value) || value < 0 || value > 1)
+                    return r.fail(cp + ".depth_threshold must be a number in [0, 1]");
+                c.cns.depth_threshold = static_cast<float>(value);
+            }
             configured_mode = cns["sensor_mode"];
             for (const auto& entry : {std::pair<const char*, int*>{"left_camera", &c.cns.left_camera},
                  {"right_camera", &c.cns.right_camera},

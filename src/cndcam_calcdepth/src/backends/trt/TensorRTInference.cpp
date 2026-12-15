@@ -144,6 +144,8 @@ class TensorRTInference::Impl {
     cudaStream_t stream{nullptr};
     void *input_device{nullptr};
     void *output_device{nullptr};
+    void *confidence_host{nullptr};
+    void *confidence_device{nullptr};
     std::string input_name;
     std::string output_name;
     size_t input_elements{0};
@@ -240,6 +242,8 @@ int TensorRTInference::init(const std::string &engine_path) {
         impl_->cuda_device_name = device_properties.name;
     impl_->device_memory_size = impl_->engine->getDeviceMemorySizeV2();
 
+    std::vector<std::string> outputs;
+    std::string confidence_name;
     for (int i = 0; i < impl_->engine->getNbIOTensors(); ++i) {
         const char *name = impl_->engine->getIOTensorName(i);
         const auto mode = impl_->engine->getTensorIOMode(name);
@@ -258,12 +262,22 @@ int TensorRTInference::init(const std::string &engine_path) {
             impl_->input_names.emplace_back(name);
             if (impl_->input_name.empty())
                 impl_->input_name = name;
-        } else if (mode == nvinfer1::TensorIOMode::kOUTPUT && impl_->output_name.empty()) {
+        } else if (mode == nvinfer1::TensorIOMode::kOUTPUT) {
+            outputs.emplace_back(name);
+        }
+    }
+    for (const auto &name : outputs) {
+        if (outputs.size() == 1) {
+            impl_->output_name = name;
+        } else if (name == "valid_mask" || name == "confidence" || name == "conf") {
+            if (confidence_name.empty()) confidence_name = name;
+        } else if (impl_->output_name.empty()) {
             impl_->output_name = name;
         }
     }
-    if (impl_->input_name.empty() || impl_->output_name.empty()) {
-        LOGE("TensorRT engine must contain an input and output tensor");
+    if (impl_->input_name.empty() || impl_->output_name.empty() ||
+        outputs.size() != (confidence_name.empty() ? 1U : 2U)) {
+        LOGE("TensorRT engine requires disparity and at most one confidence output");
         deinit();
         return -1;
     }
@@ -315,6 +329,35 @@ int TensorRTInference::init(const std::string &engine_path) {
     for (int i = 0; i < output_dims.nbDims; ++i)
         impl_->output_shape.push_back(output_dims.d[i]);
 
+    if (!confidence_name.empty()) {
+        const char *name = confidence_name.c_str();
+        const auto dims = impl_->engine->getTensorShape(name);
+        const bool matching_plane = dims.nbDims >= 2 && output_dims.nbDims >= 2 &&
+            dims.d[dims.nbDims - 1] == output_dims.d[output_dims.nbDims - 1] &&
+            dims.d[dims.nbDims - 2] == output_dims.d[output_dims.nbDims - 2] &&
+            elementCount(dims) == impl_->output_elements &&
+            impl_->output_elements == static_cast<size_t>(dims.d[dims.nbDims - 1]) *
+                                      static_cast<size_t>(dims.d[dims.nbDims - 2]);
+        if (!matching_plane ||
+            impl_->engine->getTensorDataType(name) != nvinfer1::DataType::kFLOAT ||
+            impl_->engine->getTensorFormat(name) != nvinfer1::TensorFormat::kLINEAR ||
+            impl_->engine->getTensorLocation(name) != nvinfer1::TensorLocation::kDEVICE) {
+            LOGE("TensorRT confidence output must be a linear FP32 device plane matching disparity");
+            deinit();
+            return -1;
+        }
+        // TensorRT writes the mask here. After stream completion the CPU can
+        // find the box without an extra transfer, and CUDA can reuse the mask.
+        if (cudaHostAlloc(&impl_->confidence_host, impl_->output_elements * sizeof(float),
+                          cudaHostAllocMapped) != cudaSuccess ||
+            cudaHostGetDevicePointer(&impl_->confidence_device, impl_->confidence_host, 0) != cudaSuccess ||
+            !impl_->context->setTensorAddress(name, impl_->confidence_device)) {
+            LOGE("Failed to allocate or bind TensorRT confidence output");
+            deinit();
+            return -1;
+        }
+        LOGI("TensorRT confidence output bound: %s", name);
+    }
     if (cudaStreamCreateWithFlags(&impl_->stream, cudaStreamNonBlocking) != cudaSuccess ||
         cudaMalloc(&impl_->output_device,
             impl_->output_elements * impl_->output_element_size) != cudaSuccess) {
@@ -360,6 +403,13 @@ void TensorRTInference::deinit(void) {
             cudaDestroyExternalMemory(item.second.memory);
     }
     impl_->external_inputs.clear();
+    if (impl_->confidence_host) {
+        if (impl_->stream)
+            cudaStreamSynchronize(impl_->stream);
+        cudaFreeHost(impl_->confidence_host);
+    }
+    impl_->confidence_host = nullptr;
+    impl_->confidence_device = nullptr;
     if (impl_->output_device)
         cudaFree(impl_->output_device);
     for (void *input_device : impl_->input_devices)
@@ -571,6 +621,14 @@ void *TensorRTInference::inputDevicePtr(size_t index) const {
 
 void *TensorRTInference::outputDevicePtr(void) const {
     return impl_ ? impl_->output_device : nullptr;
+}
+
+const float *TensorRTInference::confidenceHostPtr() const {
+    return static_cast<const float *>(impl_->confidence_host);
+}
+
+const float *TensorRTInference::confidenceDevicePtr() const {
+    return static_cast<const float *>(impl_->confidence_device);
 }
 
 void *TensorRTInference::cudaStream(void) const {

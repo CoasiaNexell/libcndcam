@@ -24,6 +24,7 @@
 #include <cmath>
 #include <cstddef>
 #include <iostream>
+#include <vector>
 #include <utility>
 
 namespace cndcam {
@@ -48,6 +49,65 @@ cv::Mat toBgr(const ImageBuffer& b) {
         }
         default: return {};
     }
+}
+
+// Match the Python confidence box in the unpadded disparity coordinates.
+int confidenceBoxRight(const cv::Mat& confidence, float threshold) {
+    constexpr float bbox_threshold = 0.1f;
+    const int limit = confidence.cols / 6;
+    int right = 0;
+    for (int y = 0; y < confidence.rows && right < limit; ++y) {
+        const auto* row = confidence.ptr<float>(y);
+        int x = 0;
+        while (x < limit && !(std::isfinite(row[x]) && row[x] >= bbox_threshold))
+            ++x;
+        right = std::max(right, x);
+    }
+    if (threshold > 0) {
+        const int initial = right;
+        const int min_pixels = (confidence.rows * 15 + 99) / 100;
+        while (right < limit) {
+            int count = 0;
+            for (int y = 0; y < confidence.rows; ++y) {
+                const float value = confidence.ptr<float>(y)[right + 1];
+                count += std::isfinite(value) && value < threshold;
+            }
+            if (count < min_pixels) break;
+            ++right;
+        }
+        if (right > initial) right = std::min(right + 2, limit);
+    }
+    if (right == limit) return right;
+
+    cv::Mat black;
+    cv::compare(confidence.colRange(0, limit + 1), 0.5f / 255.0f, black, cv::CMP_GT);
+    cv::bitwise_not(black, black);
+    const cv::Rect roi = cv::boundingRect(black);
+    if (roi.br().x - 1 <= right || (roi.x != 0 && roi.height != confidence.rows))
+        return right;
+
+    // Transpose so the horizontal gap is closed by OpenCV's vertical pass.
+    const int bridge_width = (confidence.cols / 45) | 1;
+    const cv::Mat bridge = cv::getStructuringElement(cv::MORPH_RECT, cv::Size(1, bridge_width));
+    cv::Mat transposed;
+    cv::transpose(black(roi), transposed);
+    cv::morphologyEx(transposed, transposed, cv::MORPH_CLOSE, bridge);
+    std::vector<std::vector<cv::Point>> contours;
+    cv::findContours(transposed, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+    for (const auto& contour : contours) {
+        const cv::Rect bounds = cv::boundingRect(contour);
+        const int left = roi.x + bounds.y;
+        if (left == 0 || bounds.width == confidence.rows)
+            right = std::max(right, left + bounds.height - 1);
+    }
+    return right;
+}
+
+cv::Mat confidencePlane(const TensorRTInference& trt, int stride, int width, int height) {
+    const float* data = trt.confidenceHostPtr();
+    if (!data) return {};
+    return cv::Mat(height, width, CV_32FC1, const_cast<float*>(data),
+                   static_cast<std::size_t>(stride) * sizeof(float));
 }
 
 using Clock = std::chrono::steady_clock;
@@ -108,6 +168,11 @@ bool NsdnetStereoBackend::openImpl(const StereoParams& p) {
     input_bin_path_ = p.model_input_bin;
     emit_disparity_ = p.model_disparity_output;
     emit_cuda_disparity_ = p.model_cuda_disparity_output;
+    confidence_threshold_ = p.model_confidence_threshold;
+    if (!std::isfinite(confidence_threshold_) || confidence_threshold_ < 0 || confidence_threshold_ > 1) {
+        CNDCAM_LOG_ERROR("NsdnetStereoBackend", "Model confidence threshold must be in [0, 1]");
+        return false;
+    }
     if (engine_path_.empty()) {
         CNDCAM_LOG_ERROR("NsdnetStereoBackend", "Error: model_path (TensorRT .engine) is empty.");
         return false;
@@ -311,6 +376,9 @@ std::vector<MemoryItem> NsdnetStereoBackend::memoryUsage() const {
     if (host_count > 0) out.push_back({"nsdnet host input tensor", host, host_count, true});
     if (!disp_out_.empty())
         out.push_back({"nsdnet host disparity", disp_out_.capacity() * sizeof(float), 1, true});
+    if (trt_ && trt_->confidenceHostPtr())
+        out.push_back({"nsdnet mapped confidence", static_cast<size_t>(out_w_) * out_h_ * sizeof(float),
+                       1, true});
 #if defined(CNDCAM_CALCDEPTH_USE_CUDA)
     // Owned allocations only, each once, including leased output slots.
     std::vector<const void*> seen;
@@ -500,7 +568,7 @@ bool NsdnetStereoBackend::finishCuda(const cv::cuda::GpuMat& left_rect,
                                      PixelFormat color_format,
                                      const nsdnet::ContentRect& content,
                                      Frame& out, const std::shared_ptr<void>& lease) {
-    const auto* disparity = static_cast<const float*>(trt_->outputDevicePtr());
+    auto* disparity = static_cast<float*>(trt_->outputDevicePtr());
     if (!disparity) return false;
 
     // Same fx scaling as the CPU path: disparity is in per-image model input
@@ -523,6 +591,14 @@ bool NsdnetStereoBackend::finishCuda(const cv::cuda::GpuMat& left_rect,
         static_cast<double>(content.width) * out_w_ / static_cast<double>(pack_.per_image_w)))));
     const int valid_h = std::max(1, std::min(out_h_, static_cast<int>(std::lround(
         static_cast<double>(content.height) * out_h_ / static_cast<double>(pack_.tensor_h)))));
+
+    const cv::Mat mask = confidencePlane(*trt_, out_w_, valid_w, valid_h);
+    if (!mask.empty() && !detail::launchNsdnetConfidenceMask(
+            disparity, trt_->confidenceDevicePtr(), out_w_, valid_w, valid_h,
+            confidenceBoxRight(mask, confidence_threshold_), confidence_threshold_, trt_->cudaStream())) {
+        CNDCAM_LOG_WARN("NsdnetStereoBackend", "confidence mask kernel failed");
+        return false;
+    }
 
     const cv::Size full = nsdnet::outputSize(left_rect.size(), output_width_, output_height_);
     const bool native_output = full == cv::Size(valid_w, valid_h);
@@ -584,7 +660,7 @@ bool NsdnetStereoBackend::finishCuda(const cv::cuda::GpuMat& left_rect,
     // Snapshot the valid region into the frame's output slot so the next
     // inference can reuse the TensorRT buffer while the frame is still held.
     if (emit_cuda_disparity_) {
-        cv::cuda::GpuMat native(out_h_, out_w_, CV_32FC1, const_cast<float*>(disparity));
+        cv::cuda::GpuMat native(out_h_, out_w_, CV_32FC1, disparity);
         native(cv::Rect(0, 0, valid_w, valid_h)).copyTo(output->disparity, stream);
     }
     cv::Mat raw_disparity;
@@ -699,6 +775,21 @@ bool NsdnetStereoBackend::calcImpl(const ImageBuffer& left, const ImageBuffer& r
         static_cast<double>(content.width) * out_w_ / static_cast<double>(pack_.per_image_w)))));
     const int valid_h = std::max(1, std::min(out_h_, static_cast<int>(std::lround(
         static_cast<double>(content.height) * out_h_ / static_cast<double>(pack_.tensor_h)))));
+
+    const cv::Mat mask = confidencePlane(*trt_, out_w_, valid_w, valid_h);
+    if (!mask.empty()) {
+        const int right = confidenceBoxRight(mask, confidence_threshold_);
+        for (int y = 0; y < valid_h; ++y) {
+            auto* disparity = disp.ptr<float>(y);
+            const auto* conf = mask.ptr<float>(y);
+            std::fill_n(disparity, right + 1, 0.0f);
+            if (confidence_threshold_ > 0) {
+                for (int x = right + 1; x < valid_w; ++x)
+                    if (std::isfinite(conf[x]) && conf[x] < confidence_threshold_)
+                        disparity[x] = 0.0f;
+            }
+        }
+    }
 
     auto disparityToDepth = [&](const cv::Mat& disparity) {
         cv::Mat depth_s(disparity.rows, disparity.cols, CV_16UC1, cv::Scalar(0));

@@ -121,6 +121,8 @@ struct StereoParams {
     int output_height = 0;
     // Publish a device snapshot of raw disparity from calcCuda() in place of a host download.
     bool model_cuda_disparity_output = false;
+    // NSDNet confidence cutoff. Zero disables the per-pixel cutoff.
+    float model_confidence_threshold = 0.5f;
 };
 
 } // namespace cndcam

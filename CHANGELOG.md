@@ -23,6 +23,14 @@ How to write an entry:
 
 ### Added
 
+- Jetson NSDNet: support TensorRT engines that emit disparity and an FP32 confidence mask alongside
+  existing disparity-only engines. For engines with confidence, the host and CUDA paths zero
+  disparity inside the left confidence box and wherever confidence is below the cutoff before
+  converting to metric depth. The box uses a 0.1 threshold and includes nearby black regions
+  connected across short gaps within the left sixth of the image.
+- cndcam-viewer (CNS): configure the NSDNet confidence cutoff with `startup.cns.depth_threshold`
+  in `cndcam_config.yaml` (default 0.5). A value of 0 disables the per-pixel cutoff and keeps
+  the confidence box.
 - cndcam-viewer: add default-on `Surface triangles` for USB depth and GMSL stereo 3D views on
   host and CUDA paths. Connect adjacent depth-grid samples with perspective-correct surface
   interpolation to reduce gaps, and reject missing samples and depth discontinuities above

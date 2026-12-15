@@ -56,6 +56,20 @@ __global__ void packKernel(const uchar3* __restrict__ src, std::size_t src_pitch
     }
 }
 
+__global__ void confidenceMaskKernel(float* disparity, const float* confidence, int stride,
+                                     int width, int height, int box_right, float threshold) {
+    const int x = blockIdx.x * blockDim.x + threadIdx.x;
+    const int y = blockIdx.y * blockDim.y + threadIdx.y;
+    if (x >= width || y >= height) return;
+    const std::size_t i = static_cast<std::size_t>(y) * stride + x;
+    if (x <= box_right) {
+        disparity[i] = 0.0f;
+    } else if (threshold > 0) {
+        const float value = confidence[i];
+        if (isfinite(value) && value < threshold) disparity[i] = 0.0f;
+    }
+}
+
 __global__ void depthKernel(const float* __restrict__ disparity, int disp_w,
                             uint16_t* __restrict__ depth, std::size_t depth_pitch,
                             uint8_t* __restrict__ confidence,
@@ -104,6 +118,16 @@ bool launchNsdnetPackKernel(const void* src, std::size_t src_pitch,
         static_cast<const uchar3*>(src), src_pitch, content_w, content_h,
         dst, tensor_h, tensor_w, dst_channel_base, x_offset, per_image_w,
         swap_rb, mean_std_en, mean[0], mean[1], mean[2], inv0, inv1, inv2);
+    return cudaGetLastError() == cudaSuccess;
+}
+
+bool launchNsdnetConfidenceMask(float* disparity, const float* confidence, int stride,
+                                int width, int height, int box_right, float threshold, void* stream) {
+    const dim3 block(32, 8);
+    const dim3 grid((width + block.x - 1) / block.x,
+                    (height + block.y - 1) / block.y);
+    confidenceMaskKernel<<<grid, block, 0, static_cast<cudaStream_t>(stream)>>>(
+        disparity, confidence, stride, width, height, box_right, threshold);
     return cudaGetLastError() == cudaSuccess;
 }
 

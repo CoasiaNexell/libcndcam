@@ -1425,6 +1425,7 @@ SessionEnd runCnsSession(SessionContext& ctx) {
         params = cfg.stereo;
         const bool nsdnet_backend = isNsdnet(depth_backend);
         if (nsdnet_backend) {
+            params.model_confidence_threshold = startup.depth_threshold;
             // The 3D viewer consumes the same Z16 depth frame as the 2D viewer.
             params.model_disparity_output = false;
             params.model_cuda_disparity_output = false;

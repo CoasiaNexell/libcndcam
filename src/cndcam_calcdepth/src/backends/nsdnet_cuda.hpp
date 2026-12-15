@@ -39,6 +39,10 @@ bool launchNsdnetPackKernel(const void* src, std::size_t src_pitch,
                             const float mean[3], const float stddev[3],
                             void* stream);
 
+// Zero the box and low-confidence pixels before any disparity or depth consumer.
+bool launchNsdnetConfidenceMask(float* disparity, const float* confidence, int stride,
+                                int width, int height, int box_right, float threshold, void* stream);
+
 // Turn a dense float32 disparity map into Z16 millimetre depth plus a binary
 // confidence, mirroring the backend's disparityToDepth(): Z = fxb_mm / d, with
 // anything non-positive or past the uint16 range marked invalid (0).

@@ -19,6 +19,7 @@ cndcam_viewer_config:
       left_camera: 101          # /dev/video101; -1 means unselected
       right_camera: 100         # /dev/video100; -1 means unselected
       depth_engine: "nsdnet"    # nsdnet | sgbm
+      depth_threshold: 0.5      # NSDNet confidence cutoff, 0 disables the pixel cutoff
       sensor_mode: "auto"      # picked at open from the driver's mode list by width / height / fps
       width: 1920               # capture mode width, per eye
       height: 1080

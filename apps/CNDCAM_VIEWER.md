@@ -341,6 +341,13 @@ Preview 의 좌우 영상은 렌즈 왜곡을 보정한(LDC) 상태다. 정류�
 `startup`은 값을 직접 담고, `depth_engines`와 `isp_presets`는 기존처럼 엔진/프리셋 파일을 가리킨다.
 YAML 변경은 재빌드 없이 UI를 재실행해 적용한다.
 
+`startup.cns.depth_threshold`의 기본값은 0.5이며 범위는 0~1이다. NSDNet 엔진이
+disparity와 FP32 confidence 마스크를 출력하면, 왼쪽 1/6 안에서 박스 임계값 0.1로
+경계를 찾고 박스 안 및 박스 밖의 cutoff 미만 픽셀에서 disparity를 0으로 만든다.
+0으로 설정하면 픽셀별 cutoff만 끈다. 출력이 disparity 하나인 엔진과 SGBM에는 적용되지 않는다.
+같은 해상도의 confidence 엔진을 선택하려면 해당 `depth_engines.nsdnet.engines`의
+`sizes` 항목에서 `file`을 변경한다.
+
 ### 5.1 위치와 규칙
 
 찾는 순서:
@@ -370,6 +377,7 @@ cndcam_viewer_config:
       left_camera: 101
       right_camera: 100
       depth_engine: "nsdnet"
+      depth_threshold: 0.5
       sensor_mode: "auto"
       width: 1920
       height: 1080

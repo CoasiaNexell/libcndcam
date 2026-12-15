@@ -109,6 +109,7 @@ private:
                     const std::shared_ptr<void>& lease);
 #endif
 
+    float       confidence_threshold_ = 0.5f;
     bool        is_open_    = false;
     int         width_      = 1280;   // Rectified input width used for fx scaling
     int         height_     = 720;

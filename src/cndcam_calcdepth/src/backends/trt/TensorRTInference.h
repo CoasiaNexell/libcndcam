@@ -51,6 +51,8 @@ class TensorRTInference {
     // Valid only between init() and deinit(); index is the engine input order.
     void *inputDevicePtr(size_t index) const;
     void *outputDevicePtr(void) const;
+    const float *confidenceHostPtr() const;
+    const float *confidenceDevicePtr() const;
     // The stream every enqueue and copy above runs on. Kernels writing the input
     // or reading the output must use it, or be ordered against it.
     void *cudaStream(void) const;
