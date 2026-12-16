@@ -50,6 +50,12 @@ How to write an entry:
 
 ### Changed
 
+- **BREAKING:** Jetson NSDNet replaces the bundled v1.0 TensorRT engines with v1.2 engines for
+  JetPack 6.2.1 and 7.2.2. Both the 20 mm and 60 mm baselines have disparity-only and confidence-map
+  variants. The default cndcam-viewer config uses the v1.2 disparity-only engines. Update custom
+  configs that reference the old bundled filenames.
+- The Jetson NSDNet model READMEs report v1.2 accuracy, inference latency and estimated FPS for
+  both JetPack versions, with separate performance figures for inference with a confidence map.
 - cndcam-viewer: USB depth and GMSL stereo 3D views now use the same Z16 point-cloud processing on
   host and CUDA paths, including radius outlier filtering and optional voxel downsampling. The 3D
   view uses the 0.2–6 m depth range and keeps the first valid filtered cloud's centroid as its
