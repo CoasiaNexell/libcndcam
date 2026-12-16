@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 CoAsia Nexell Co., Ltd.
 #pragma once
+#include "cndcam/depth_capabilities.hpp"
 #include "cndcam/export.hpp"
 #include "cndcam/icalc_depth.hpp"
 #include "cndcam/istereo_raw_source.hpp"
@@ -123,6 +124,9 @@ public:
     CNDCAM_API Intrinsics intrinsics() const;
     CNDCAM_API double baseline() const;
     CNDCAM_API void setFilterParams(const StereoParams& params);
+    CNDCAM_API void setThermalCompensationConfig(const ThermalDepthConfig& cfg);
+    CNDCAM_API ThermalDepthConfig thermalCompensationConfig() const;
+    CNDCAM_API ThermalDepthStatus thermalCompensationStatus() const;
     // The rectifier's buffers, then the depth engine's. Allocation finishes on
     // the first frame, so ask after one has gone through.
     CNDCAM_API std::vector<MemoryItem> memoryUsage() const;

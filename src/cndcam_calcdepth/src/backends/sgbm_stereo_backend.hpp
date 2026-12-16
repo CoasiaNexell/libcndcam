@@ -4,6 +4,7 @@
 #include "cndcam/icalc_depth.hpp"
 #include <opencv2/calib3d.hpp>
 #include <opencv2/ximgproc/disparity_filter.hpp>
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -48,6 +49,7 @@ public:
     bool calcCudaWithLease(const CudaImageBuffer& left, const CudaImageBuffer& right,
                            const std::shared_ptr<void>& lease, Frame& out) override;
     Intrinsics intrinsics() const override;
+    void setThermalCompensation(double focal_scale, double disparity_shift_px) override;
     SgbmStereoBackend();
     ~SgbmStereoBackend() override;
     void setFilterParams(const StereoParams& params) override;  // Reconfigure filters at runtime
@@ -83,6 +85,8 @@ private:
     // Matcher pointers are created once in open() and then remain immutable; only scalar filter controls need protection.
     std::mutex filter_mtx_;
 
+    std::atomic<double> thermal_focal_scale_{1.0};
+    std::atomic<double> thermal_dd_px_{0.0};
     uint64_t   seq_ = 0;
 };
 

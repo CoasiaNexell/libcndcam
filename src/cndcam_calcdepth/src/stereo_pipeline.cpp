@@ -5,14 +5,19 @@
 #include "cndcam/calc_depth_factory.hpp"
 #include "cndcam/live_rectification.hpp"
 #include "cndcam/rectify.hpp"
+#include "cndcam/stereo_capabilities.hpp"
+#include "cndcam/thermal_model.hpp"
 #include "frame_internal.hpp"
 
 #include <iostream>
 #include <opencv2/imgproc.hpp>
 
 #include <algorithm>
+#include <cmath>
+#include <condition_variable>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <utility>
 
 #include <chrono>
@@ -184,10 +189,130 @@ struct StereoPipeline::Impl {
 #endif
     }
     std::vector<uint8_t> tap_left, tap_right;
+    mutable std::mutex thermal_mutex;
+    std::condition_variable thermal_cv;
+    std::thread thermal_thread;
+    bool thermal_stop = false;
+    std::shared_ptr<IStereoRawSource> thermal_source;
+    ThermalDepthConfig thermal_cfg{};
+    thermal::ThermalRuntimeState thermal_rt{};
+    std::string thermal_source_str = "none";
+    bool thermal_temp_valid = false;
+    double thermal_temp_c = 0.0;
+    bool thermal_applied = false;
+    double thermal_applied_temp_c = 0.0;
+    double thermal_focal_scale = 1.0;
+    double thermal_dd_px = 0.0;
+    double thermal_base_fx0 = 0.0;
+    double thermal_baseline_m = 0.0;
+    std::size_t thermal_rebuilds = 0;
+    std::uint32_t thermal_poll_failures = 0;
+    bool thermal_has_last_valid = false;
+    std::chrono::steady_clock::time_point thermal_last_valid{};
+
+    void applyThermalLocked() {
+        const bool can_apply = thermal_cfg.enabled &&
+                               std::isfinite(thermal_cfg.t_knee_c) &&
+                               std::isfinite(thermal_cfg.t_upper_c) &&
+                               thermal_cfg.t_upper_c > thermal_cfg.t_knee_c &&
+                               thermal_temp_valid &&
+                               thermal_base_fx0 > 0.0 && thermal_baseline_m > 0.0;
+        double push_fs = 1.0;
+        double push_dd = 0.0;
+        bool should_push = false;
+        if (!can_apply) {
+            if (thermal_applied || thermal_focal_scale != 1.0 || thermal_dd_px != 0.0) {
+                thermal_applied = false;
+                thermal_focal_scale = 1.0;
+                thermal_dd_px = 0.0;
+                should_push = true;
+            }
+        } else {
+            const double fs = thermal::thermalFocalScale(thermal_temp_c, thermal_cfg);
+            const double dd = thermal::thermalDisparityShiftPx(thermal_base_fx0, thermal_temp_c, thermal_cfg);
+            const double step_c = std::max(0.05, thermal_cfg.lut_hysteresis_c * 0.25);
+            if (!thermal_applied || std::fabs(thermal_temp_c - thermal_applied_temp_c) >= step_c ||
+                std::fabs(fs - thermal_focal_scale) > 1e-9 || std::fabs(dd - thermal_dd_px) > 1e-6) {
+                thermal_applied = true;
+                thermal_applied_temp_c = thermal_temp_c;
+                thermal_focal_scale = fs;
+                thermal_dd_px = dd;
+                ++thermal_rebuilds;
+                push_fs = fs;
+                push_dd = dd;
+                should_push = true;
+            }
+        }
+        if (should_push && depth_engine) {
+            depth_engine->setThermalCompensation(push_fs, push_dd);
+        }
+    }
+
+    void pollThermalOnce() {
+        std::shared_ptr<IStereoRawSource> src;
+        ThermalDepthConfig cfg_copy;
+        {
+            std::lock_guard<std::mutex> lk(thermal_mutex);
+            src = thermal_source;
+            cfg_copy = thermal_cfg;
+        }
+        if (!src || !cfg_copy.enabled) return;
+        auto* bt = src->as<IStereoBoardTemperature>();
+        if (!bt) return;
+        const Result<double> res = bt->boardTemperature();
+        std::lock_guard<std::mutex> lk(thermal_mutex);
+        if (res.ok() && std::isfinite(res.value())) {
+            thermal_poll_failures = 0;
+            thermal_last_valid = std::chrono::steady_clock::now();
+            thermal_has_last_valid = true;
+            thermal_temp_c = thermal::updateEmaTemperature(thermal_rt, res.value(), thermal_cfg);
+            thermal_temp_valid = true;
+            applyThermalLocked();
+        } else {
+            ++thermal_poll_failures;
+        }
+    }
+
+    void startThermalThread() {
+        stopThermalThread();
+        std::lock_guard<std::mutex> lk(thermal_mutex);
+        thermal_stop = false;
+        thermal_thread = std::thread([this] {
+            for (;;) {
+                int interval_ms = 1000;
+                bool should_poll = false;
+                {
+                    std::unique_lock<std::mutex> lk(thermal_mutex);
+                    if (thermal_stop) return;
+                    interval_ms = std::clamp(thermal_cfg.poll_interval_ms, 50, 5000);
+                    should_poll = thermal_cfg.enabled && (thermal_source != nullptr);
+                }
+                if (should_poll) pollThermalOnce();
+                std::unique_lock<std::mutex> lk(thermal_mutex);
+                thermal_cv.wait_for(lk, std::chrono::milliseconds(interval_ms),
+                                    [this] { return thermal_stop; });
+                if (thermal_stop) return;
+            }
+        });
+    }
+
+    void stopThermalThread() {
+        {
+            std::lock_guard<std::mutex> lk(thermal_mutex);
+            thermal_stop = true;
+        }
+        thermal_cv.notify_all();
+        if (thermal_thread.joinable()) thermal_thread.join();
+    }
 #if defined(CNDCAM_CALCDEPTH_USE_CUDA)
     cudaStream_t tap_stream = nullptr;
     ~Impl() {
+        stopThermalThread();
         if (tap_stream) cudaStreamDestroy(tap_stream);
+    }
+#else
+    ~Impl() {
+        stopThermalThread();
     }
 #endif
     // What the rectifier takes in (the sensor's window) and what it puts out.
@@ -285,6 +410,37 @@ bool StereoPipeline::openImpl(const StereoRectifyParams& rectify_params,
     }
 
     impl_->depth_engine = std::move(depth_engine);
+    {
+        std::lock_guard<std::mutex> lk(impl_->thermal_mutex);
+        impl_->thermal_base_fx0 = (rectify_params.P1[0] > 0.0)
+                                      ? rectify_params.P1[0]
+                                      : rectify_params.left.fx;
+        impl_->thermal_baseline_m = rectify_params.baseline_m;
+        impl_->thermal_cfg =
+            thermal::thermalConfigFromCalibration(rectify_params, &impl_->thermal_source_str);
+        const thermal::ThermalEnvOverrideResult env_res =
+            thermal::applyThermalEnvOverrides(impl_->thermal_cfg);
+        if (env_res.invalid_bounds) {
+            impl_->thermal_source_str = "none";
+        } else if (env_res.any_applied) {
+            impl_->thermal_source_str = impl_->thermal_cfg.enabled ? "env" : "none";
+        }
+        impl_->thermal_rt = thermal::ThermalRuntimeState{};
+        impl_->thermal_temp_valid = false;
+        impl_->thermal_temp_c = 0.0;
+        impl_->thermal_applied = false;
+        impl_->thermal_applied_temp_c = 0.0;
+        impl_->thermal_focal_scale = 1.0;
+        impl_->thermal_dd_px = 0.0;
+        impl_->thermal_rebuilds = 0;
+        impl_->thermal_poll_failures = 0;
+        impl_->thermal_has_last_valid = false;
+        impl_->thermal_source = impl_->source;
+        impl_->applyThermalLocked();
+    }
+    impl_->pollThermalOnce();
+    impl_->startThermalThread();
+
     LiveRectification::Hooks hooks;
     hooks.set_correction = [this](const RectifyCorrection& c) { return setRectifyCorrection(c); };
     hooks.correction = [this] { return rectifyCorrection(); };
@@ -294,6 +450,15 @@ bool StereoPipeline::openImpl(const StereoRectifyParams& rectify_params,
 }
 
 void StereoPipeline::close() {
+    impl_->stopThermalThread();
+    {
+        std::lock_guard<std::mutex> lk(impl_->thermal_mutex);
+        impl_->thermal_applied = false;
+        impl_->thermal_focal_scale = 1.0;
+        impl_->thermal_dd_px = 0.0;
+        impl_->thermal_temp_valid = false;
+        impl_->thermal_has_last_valid = false;
+    }
     if (impl_->link) impl_->link->detach();
     impl_->link.reset();
     if (impl_->depth_engine) impl_->depth_engine->close();
@@ -326,6 +491,15 @@ bool StereoPipeline::isOpen() const {
 
 void StereoPipeline::setSource(std::shared_ptr<IStereoRawSource> source) {
     impl_->source = std::move(source);
+    {
+        std::lock_guard<std::mutex> lk(impl_->thermal_mutex);
+        impl_->thermal_source = impl_->source;
+        impl_->thermal_rt = thermal::ThermalRuntimeState{};
+        impl_->thermal_temp_valid = false;
+        impl_->thermal_has_last_valid = false;
+        impl_->thermal_poll_failures = 0;
+    }
+    impl_->pollThermalOnce();
 }
 
 std::shared_ptr<IStereoRawSource> StereoPipeline::source() const {
@@ -597,6 +771,56 @@ double StereoPipeline::baseline() const {
 
 void StereoPipeline::setFilterParams(const StereoParams& params) {
     if (impl_->depth_engine) impl_->depth_engine->setFilterParams(params);
+}
+
+void StereoPipeline::setThermalCompensationConfig(const ThermalDepthConfig& cfg) {
+    {
+        std::lock_guard<std::mutex> lk(impl_->thermal_mutex);
+        impl_->thermal_cfg = cfg;
+        if (impl_->thermal_cfg.enabled &&
+            (!std::isfinite(impl_->thermal_cfg.t_knee_c) ||
+             !std::isfinite(impl_->thermal_cfg.t_upper_c) ||
+             impl_->thermal_cfg.t_upper_c <= impl_->thermal_cfg.t_knee_c)) {
+            impl_->thermal_cfg.enabled = false;
+            impl_->thermal_source_str = "none";
+        } else {
+            impl_->thermal_source_str = impl_->thermal_cfg.enabled ? "api" : "none";
+        }
+        impl_->applyThermalLocked();
+    }
+    impl_->pollThermalOnce();
+}
+
+ThermalDepthConfig StereoPipeline::thermalCompensationConfig() const {
+    std::lock_guard<std::mutex> lk(impl_->thermal_mutex);
+    return impl_->thermal_cfg;
+}
+
+ThermalDepthStatus StereoPipeline::thermalCompensationStatus() const {
+    std::lock_guard<std::mutex> lk(impl_->thermal_mutex);
+    ThermalDepthStatus st;
+    st.hardware_profile = impl_->thermal_cfg.profile;
+    const ThermalHardwareProfileSpec spec = getThermalHardwareProfileSpec(st.hardware_profile);
+    st.profile_calibrated = spec.calibrated;
+    st.flash_calibrated = (impl_->thermal_source_str == "eeprom");
+    st.supported = (impl_->thermal_base_fx0 > 0.0 && impl_->thermal_baseline_m > 0.0);
+    st.active = impl_->thermal_applied;
+    st.temperature_valid = impl_->thermal_temp_valid;
+    st.temperature_c = impl_->thermal_temp_c;
+    st.lut_temperature_c = impl_->thermal_applied_temp_c;
+    st.focal_scale = impl_->thermal_focal_scale;
+    st.disparity_shift_px = impl_->thermal_dd_px;
+    st.base_fx_px = impl_->thermal_base_fx0;
+    st.effective_fx_px = impl_->thermal_base_fx0 * impl_->thermal_focal_scale;
+    st.baseline_m = impl_->thermal_baseline_m;
+    st.lut_rebuilds = impl_->thermal_rebuilds;
+    st.temp_poll_failures = impl_->thermal_poll_failures;
+    if (impl_->thermal_has_last_valid) {
+        st.last_temp_age_ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - impl_->thermal_last_valid).count();
+    }
+    st.source = impl_->thermal_source_str;
+    return st;
 }
 
 bool StereoPipeline::copyColorToHost(const Frame& frame, cv::Mat& out) {

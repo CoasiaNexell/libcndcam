@@ -15,7 +15,7 @@ __global__ void sgbmDepthKernel(const uint8_t* disp, size_t disp_step, int dw, i
                                 uint8_t* disparity, size_t disparity_step,
                                 uint8_t* conf, size_t conf_step,
                                 int ow, int oh, int full_w, int full_h, int crop_x,
-                                float fxb_mm, float sx) {
+                                float fxb_mm, float sx, float dd_compute_px) {
     const int x = blockIdx.x * blockDim.x + threadIdx.x;
     const int y = blockIdx.y * blockDim.y + threadIdx.y;
     if (x >= ow || y >= oh) return;
@@ -28,12 +28,15 @@ __global__ void sgbmDepthKernel(const uint8_t* disp, size_t disp_step, int dw, i
     const short raw = reinterpret_cast<const short*>(disp + syi * disp_step)[sxi];
     uint16_t z = 0;
     float dpx = 0.0f;
-    const float d = raw / 16.0f;   // pixels at the compute resolution
-    if (d > 0.0f) {
-        const float zz = fxb_mm / d;
-        if (zz > 0.0f && zz < 65535.0f) {
-            z = static_cast<uint16_t>(zz);
-            dpx = d / sx;
+    const float raw_d = raw / 16.0f;   // pixels at the compute resolution
+    if (raw_d > 0.0f) {
+        const float d = raw_d - dd_compute_px;
+        if (d > 0.0f) {
+            const float zz = fxb_mm / d;
+            if (zz > 0.0f && zz < 65535.0f) {
+                z = static_cast<uint16_t>(zz);
+                dpx = d / sx;
+            }
         }
     }
     reinterpret_cast<uint16_t*>(depth + y * depth_step)[x] = z;
@@ -48,7 +51,8 @@ bool launchSgbmDepthKernel(const void* disp, size_t disp_step, int dw, int dh,
                            void* disparity, size_t disparity_step,
                            void* conf, size_t conf_step,
                            int ow, int oh, int full_w, int full_h, int crop_x,
-                           double fxb_mm, double sx, void* stream) {
+                           double fxb_mm, double sx, void* stream,
+                           double dd_compute_px) {
     if (!disp || !depth || !disparity || !conf || ow <= 0 || oh <= 0 || dw <= 0 || dh <= 0)
         return false;
     const dim3 block(32, 8);
@@ -58,7 +62,8 @@ bool launchSgbmDepthKernel(const void* disp, size_t disp_step, int dw, int dh,
         static_cast<uint8_t*>(depth), depth_step,
         static_cast<uint8_t*>(disparity), disparity_step,
         static_cast<uint8_t*>(conf), conf_step,
-        ow, oh, full_w, full_h, crop_x, static_cast<float>(fxb_mm), static_cast<float>(sx));
+        ow, oh, full_w, full_h, crop_x, static_cast<float>(fxb_mm), static_cast<float>(sx),
+        static_cast<float>(dd_compute_px));
     return cudaGetLastError() == cudaSuccess;
 }
 

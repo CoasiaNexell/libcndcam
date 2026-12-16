@@ -356,8 +356,21 @@ void NsdnetStereoBackend::close() {
 bool NsdnetStereoBackend::isOpen() const   { return is_open_; }
 Intrinsics NsdnetStereoBackend::intrinsics() const {
     const cv::Size input(width_, height_);
-    return nsdnet::outputIntrinsics(intr_, input,
+    Intrinsics base = nsdnet::outputIntrinsics(intr_, input,
         nsdnet::outputSize(input, output_width_, output_height_));
+    const double fs = thermal_focal_scale_.load(std::memory_order_relaxed);
+    base.fx *= fs;
+    base.fy *= fs;
+    return base;
+}
+
+void NsdnetStereoBackend::setThermalCompensation(double focal_scale, double disparity_shift_px) {
+    const double fs = (std::isfinite(focal_scale) && focal_scale > 0.0)
+                          ? std::clamp(focal_scale, 0.5, 2.0)
+                          : 1.0;
+    const double dd = std::isfinite(disparity_shift_px) ? disparity_shift_px : 0.0;
+    thermal_focal_scale_.store(fs, std::memory_order_relaxed);
+    thermal_dd_px_.store(dd, std::memory_order_relaxed);
 }
 
 bool NsdnetStereoBackend::fillInputTensors(const cv::Mat& left_bgr, const cv::Mat& right_bgr) {
@@ -580,12 +593,15 @@ bool NsdnetStereoBackend::finishCuda(const cv::cuda::GpuMat& left_rect,
     // into a 960x540 engine. It hid because the two are equal whenever the
     // letterbox resize does not run, which is the case the CPU/CUDA parity
     // check was written against.
+    const double fscale = thermal_focal_scale_.load(std::memory_order_relaxed);
+    const double dd_full = thermal_dd_px_.load(std::memory_order_relaxed);
     const double fx_scale = static_cast<double>(content.width) /
                             static_cast<double>(left_rect.cols);
     // Kept as double: narrowing it flips the truncation on every pixel whose Z
     // lands near an integer, because fx*baseline*1000 is not exactly
     // representable. See nsdnet_cuda.hpp.
-    const double fxb_mm = (intr_.fx * fx_scale) * baseline_m_ * 1000.0;
+    const double fxb_mm = (intr_.fx * fscale * fx_scale) * baseline_m_ * 1000.0;
+    const double dd_model_px = dd_full * fx_scale;
 
     const int valid_w = std::max(1, std::min(out_w_, static_cast<int>(std::lround(
         static_cast<double>(content.width) * out_w_ / static_cast<double>(pack_.per_image_w)))));
@@ -621,7 +637,7 @@ bool NsdnetStereoBackend::finishCuda(const cv::cuda::GpuMat& left_rect,
                                          raw_depth.ptr<uint16_t>(), raw_depth.step,
                                          raw_conf.ptr<uint8_t>(), raw_conf.step,
                                          valid_w, valid_h, fxb_mm,
-                                         trt_->cudaStream())) {
+                                         trt_->cudaStream(), dd_model_px)) {
         CNDCAM_LOG_WARN("NsdnetStereoBackend", "depth kernel failed");
         return false;
     }
@@ -655,7 +671,9 @@ bool NsdnetStereoBackend::finishCuda(const cv::cuda::GpuMat& left_rect,
         left_rect.copyTo(output->color, stream);
     }
 
-    const Intrinsics output_intr = nsdnet::outputIntrinsics(intr_, left_rect.size(), full);
+    Intrinsics output_intr = nsdnet::outputIntrinsics(intr_, left_rect.size(), full);
+    output_intr.fx *= fscale;
+    output_intr.fy *= fscale;
 
     // Snapshot the valid region into the frame's output slot so the next
     // inference can reuse the TensorRT buffer while the frame is still held.
@@ -765,8 +783,11 @@ bool NsdnetStereoBackend::calcImpl(const ImageBuffer& left, const ImageBuffer& r
 
     // Disparity is measured in per-image model input pixels, so fx must be scaled
     // by the ratio of the content width to the full rectified width, matching SGBM.
+    const double fscale = thermal_focal_scale_.load(std::memory_order_relaxed);
+    const double dd_full = thermal_dd_px_.load(std::memory_order_relaxed);
     const double fx_scale = static_cast<double>(content.width) / static_cast<double>(cl.cols);
-    const double fxb_mm   = (intr_.fx * fx_scale) * baseline_m_ * 1000.0;  // (fx·s)·baseline [mm]
+    const double fxb_mm   = (intr_.fx * fscale * fx_scale) * baseline_m_ * 1000.0;  // (fx·s)·baseline [mm]
+    const double dd_model_px = dd_full * fx_scale;
 
     // The padded rows/columns carry no image, so drop them from the disparity map
     // before it is scaled back up. Output and input tensor sizes usually match;
@@ -797,10 +818,13 @@ bool NsdnetStereoBackend::calcImpl(const ImageBuffer& left, const ImageBuffer& r
             const float* dptr = disparity.ptr<float>(y);
             uint16_t*    zptr = depth_s.ptr<uint16_t>(y);
             for (int x = 0; x < disparity.cols; ++x) {
-                const double d = dptr[x];
-                if (d > 0.0) {
-                    const double z = fxb_mm / d;
-                    if (z > 0.0 && z < 65535.0) zptr[x] = static_cast<uint16_t>(z);
+                const double raw_d = dptr[x];
+                if (raw_d > 0.0) {
+                    const double d = raw_d - dd_model_px;
+                    if (d > 0.0) {
+                        const double z = fxb_mm / d;
+                        if (z > 0.0 && z < 65535.0) zptr[x] = static_cast<uint16_t>(z);
+                    }
                 }
             }
         }
@@ -826,7 +850,9 @@ bool NsdnetStereoBackend::calcImpl(const ImageBuffer& left, const ImageBuffer& r
     cv::Mat depth = nsdnet::resizeMetricPlane(depth_s, valid, output_size);
     cv::Mat conf = nsdnet::resizeMetricPlane(conf_s, valid, output_size);
 
-    const Intrinsics output_intr = nsdnet::outputIntrinsics(intr_, cl.size(), output_size);
+    Intrinsics output_intr = nsdnet::outputIntrinsics(intr_, cl.size(), output_size);
+    output_intr.fx *= fscale;
+    output_intr.fy *= fscale;
     if (cl.size() != output_size) {
         cv::Mat color;
         cv::resize(cl, color, output_size, 0, 0, cv::INTER_LINEAR);

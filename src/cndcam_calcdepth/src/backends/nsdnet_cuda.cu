@@ -74,15 +74,16 @@ __global__ void depthKernel(const float* __restrict__ disparity, int disp_w,
                             uint16_t* __restrict__ depth, std::size_t depth_pitch,
                             uint8_t* __restrict__ confidence,
                             std::size_t confidence_pitch,
-                            int width, int height, double fxb_mm) {
+                            int width, int height, double fxb_mm, double dd_model_px) {
     const int x = blockIdx.x * blockDim.x + threadIdx.x;
     const int y = blockIdx.y * blockDim.y + threadIdx.y;
     if (x >= width || y >= height) return;
 
-    const double d = disparity[static_cast<std::size_t>(y) *
-                                   static_cast<std::size_t>(disp_w) +
-                               static_cast<std::size_t>(x)];
+    const double raw_d = disparity[static_cast<std::size_t>(y) *
+                                       static_cast<std::size_t>(disp_w) +
+                                   static_cast<std::size_t>(x)];
     // Double, to match the host path's arithmetic exactly -- see the header.
+    const double d = raw_d > 0.0 ? (raw_d - dd_model_px) : 0.0;
     const double z = d > 0.0 ? fxb_mm / d : 0.0;
     const bool valid = z > 0.0 && z < 65535.0;
 
@@ -134,7 +135,8 @@ bool launchNsdnetConfidenceMask(float* disparity, const float* confidence, int s
 bool launchNsdnetDepthKernel(const float* disparity, int disp_w, int disp_h,
                              uint16_t* depth, std::size_t depth_pitch,
                              uint8_t* confidence, std::size_t confidence_pitch,
-                             int width, int height, double fxb_mm, void* stream) {
+                             int width, int height, double fxb_mm, void* stream,
+                             double dd_model_px) {
     if (!disparity || !depth || width <= 0 || height <= 0 ||
         width > disp_w || height > disp_h)
         return false;
@@ -143,7 +145,7 @@ bool launchNsdnetDepthKernel(const float* disparity, int disp_w, int disp_h,
                     (height + block.y - 1) / block.y);
     depthKernel<<<grid, block, 0, static_cast<cudaStream_t>(stream)>>>(
         disparity, disp_w, depth, depth_pitch, confidence, confidence_pitch,
-        width, height, fxb_mm);
+        width, height, fxb_mm, dd_model_px);
     return cudaGetLastError() == cudaSuccess;
 }
 

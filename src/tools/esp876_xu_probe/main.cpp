@@ -1106,6 +1106,8 @@ struct ThermalArgs {
     double t_cal = 0.0;
     bool has_t_knee = false;
     double t_knee = 0.0;
+    bool has_t_upper = false;
+    double t_upper = 0.0;
     bool has_alpha_f = false;
     double alpha_f = 0.0;
 };
@@ -1154,22 +1156,56 @@ bool thermalInfo(const char* video_path) {
         std::printf("  record        PRESENT (magic CNDTHRM1 v%u)\n", kFlashThermalVersion);
         std::printf("  enabled       %s\n", cfg.enabled ? "yes" : "no");
         std::printf("  t_cal_c       %.4f\n", cfg.t_cal_c);
-        std::printf("  t_knee_c      %.4f\n", cfg.t_knee_c);
+        std::printf("  t_knee_c      %.4f (P1)\n", cfg.t_knee_c);
+        std::printf("  t_upper_c     %.4f (P2)\n", cfg.t_upper_c);
         std::printf("  alpha_f_per_c %.6e\n", cfg.alpha_f_per_c);
         std::printf("  dd_slope1     %.6f px/C\n", cfg.dd_slope1_px_per_c);
         std::printf("  dd_static     %.6f px (at 1280)\n", cfg.dd_static_1280_px);
+    } else if (std::memcmp(tail, kFlashThermalMagic, sizeof(kFlashThermalMagic)) == 0) {
+        const std::uint16_t ver = detail::getLe16(tail + 8);
+        if (ver != kFlashThermalVersion) {
+            std::printf("  record        INVALID (CNDTHRM1 unsupported version %u)\n", ver);
+        } else {
+            std::printf("  record        INVALID (CNDTHRM1 v%u failed CRC or validation)\n", ver);
+        }
     } else if (detail::isErasedOrBlank(tail, kFlashThermalRecordSize)) {
-        std::printf("  record        NOT SET (tail bytes blank; using built-in CND100 default)\n");
-        std::printf("  default_t_cal %.4f\n", cfg.t_cal_c);
-        std::printf("  default_knee  %.4f\n", cfg.t_knee_c);
-        std::printf("  default_alpha %.6e\n", cfg.alpha_f_per_c);
-        std::printf("  default_s1    %.6f px/C\n", cfg.dd_slope1_px_per_c);
-        std::printf("  default_stat  %.6f px (at 1280)\n", cfg.dd_static_1280_px);
+        std::printf("  record        NOT SET (tail bytes blank; compensation disabled)\n");
     } else {
         std::printf("  record        NON-BLANK UNKNOWN DATA at %u..%u (refusing overwrite)\n",
                     kFlashThermalRecordOffset,
                     static_cast<unsigned>(kFlashThermalRecordOffset + kFlashThermalRecordSize));
     }
+    return true;
+}
+
+bool buildThermalWriteConfig(const ThermalArgs& a,
+                             const std::vector<std::uint8_t>& orig,
+                             cndcam::ThermalDepthConfig& out_cfg,
+                             std::string& why) {
+    using namespace cndcam::esp876;
+    out_cfg = cndcam::getThermalHardwareProfileSpec(
+                  cndcam::ThermalHardwareProfile::CND100_Cased).defaults;
+    if (orig.size() >= kFlashThermalRecordOffset + kFlashThermalRecordSize) {
+        decodeThermalFlashRecord(orig.data() + kFlashThermalRecordOffset,
+                                 kFlashThermalRecordSize, out_cfg);
+    }
+    if (!a.has_t_knee || !a.has_t_upper) {
+        why = "--thermal-write requires --t-knee <C> and --t-upper <C>";
+        return false;
+    }
+    if (a.has_t_cal) out_cfg.t_cal_c = a.t_cal;
+    out_cfg.t_knee_c = a.t_knee;
+    out_cfg.t_upper_c = a.t_upper;
+    if (a.has_alpha_f) out_cfg.alpha_f_per_c = a.alpha_f;
+
+    out_cfg.dd_slope1_px_per_c = a.slope1;
+    out_cfg.dd_static_1280_px = a.dd_static;
+    if (!std::isfinite(out_cfg.t_knee_c) || !std::isfinite(out_cfg.t_upper_c) ||
+        out_cfg.t_upper_c <= out_cfg.t_knee_c) {
+        why = "--t-upper must be greater than --t-knee";
+        return false;
+    }
+    out_cfg.enabled = true;
     return true;
 }
 
@@ -1192,6 +1228,7 @@ bool thermalWriteOrErase(const char* video_path,
 
     std::vector<std::uint8_t> next = orig;
     std::string why;
+    cndcam::ThermalDepthConfig cfg{};
     if (a.erase) {
         if (!eraseThermalRecordFromLog(next, &why)) {
             std::printf("  refused: %s\n", why.c_str());
@@ -1200,26 +1237,16 @@ bool thermalWriteOrErase(const char* video_path,
         std::printf("  action        erase CNDTHRM1 record at log_f0+%u\n",
                     kFlashThermalRecordOffset);
     } else {
-        auto cfg = cndcam::getThermalHardwareProfileSpec(
-                       cndcam::ThermalHardwareProfile::CND100_Cased).defaults;
-        if (orig.size() >= kFlashThermalRecordOffset + kFlashThermalRecordSize) {
-            decodeThermalFlashRecord(orig.data() + kFlashThermalRecordOffset,
-                                     kFlashThermalRecordSize, cfg);
-        }
-        if (a.has_t_cal) cfg.t_cal_c = a.t_cal;
-        if (a.has_t_knee) cfg.t_knee_c = a.t_knee;
-        if (a.has_alpha_f) cfg.alpha_f_per_c = a.alpha_f;
-        cfg.dd_slope1_px_per_c = a.slope1;
-        cfg.dd_static_1280_px = a.dd_static;
-        cfg.enabled = true;
-        if (!patchLogWithThermalRecord(next, cfg, &why)) {
+        if (!buildThermalWriteConfig(a, orig, cfg, why) ||
+            !patchLogWithThermalRecord(next, cfg, &why)) {
             std::printf("  refused: %s\n", why.c_str());
             return false;
         }
-        std::printf("  action        write CNDTHRM1 (slope1=%.6f px/C, dd_static=%.6f px, "
-                    "t_cal=%.2f C, t_knee=%.2f C, alpha_f=%.3e)\n",
+        std::printf("  action        write CNDTHRM1 v%u (slope1=%.6f px/C, dd_static=%.6f px, "
+                    "t_cal=%.2f C, t_knee=%.2f C, t_upper=%.2f C, alpha_f=%.3e)\n",
+                    kFlashThermalVersion,
                     cfg.dd_slope1_px_per_c, cfg.dd_static_1280_px,
-                    cfg.t_cal_c, cfg.t_knee_c, cfg.alpha_f_per_c);
+                    cfg.t_cal_c, cfg.t_knee_c, cfg.t_upper_c, cfg.alpha_f_per_c);
     }
 
     int changed = 0;
@@ -1231,6 +1258,10 @@ bool thermalWriteOrErase(const char* video_path,
         std::printf("  dry run: nothing written (add --commit)\n");
         return true;
     }
+    if (backup_root.empty()) {
+        std::printf("  refused: --backup <dir> is required with --commit\n");
+        return false;
+    }
 
     std::string created_backup_dir;
     std::string iso_stamp;
@@ -1240,23 +1271,7 @@ bool thermalWriteOrErase(const char* video_path,
         std::strftime(ibuf, sizeof(ibuf), "%Y-%m-%d %H:%M:%S", std::localtime(&now));
         iso_stamp = ibuf;
     }
-    cndcam::ThermalDepthConfig written_cfg{};
-    const cndcam::ThermalDepthConfig* after_ptr = nullptr;
-    if (!a.erase) {
-        written_cfg = cndcam::getThermalHardwareProfileSpec(
-                          cndcam::ThermalHardwareProfile::CND100_Cased).defaults;
-        if (orig.size() >= kFlashThermalRecordOffset + kFlashThermalRecordSize) {
-            decodeThermalFlashRecord(orig.data() + kFlashThermalRecordOffset,
-                                     kFlashThermalRecordSize, written_cfg);
-        }
-        if (a.has_t_cal) written_cfg.t_cal_c = a.t_cal;
-        if (a.has_t_knee) written_cfg.t_knee_c = a.t_knee;
-        if (a.has_alpha_f) written_cfg.alpha_f_per_c = a.alpha_f;
-        written_cfg.dd_slope1_px_per_c = a.slope1;
-        written_cfg.dd_static_1280_px = a.dd_static;
-        written_cfg.enabled = true;
-        after_ptr = &written_cfg;
-    }
+    const cndcam::ThermalDepthConfig* after_ptr = a.erase ? nullptr : &cfg;
 
     if (!backup_root.empty()) {
         namespace fs = std::filesystem;
@@ -1374,6 +1389,10 @@ int main(int argc, char** argv) {
             thermal_args.has_t_knee = true;
             thermal_args.t_knee = std::atof(argv[++i]);
         }
+        else if (a == "--t-upper" && i + 1 < argc) {
+            thermal_args.has_t_upper = true;
+            thermal_args.t_upper = std::atof(argv[++i]);
+        }
         else if (a == "--alpha-f" && i + 1 < argc) {
             thermal_args.has_alpha_f = true;
             thermal_args.alpha_f = std::atof(argv[++i]);
@@ -1430,9 +1449,9 @@ int main(int argc, char** argv) {
                         "                      completed, QC-passed run made with b_write_buffer_to_flash:\n"
                         "                      false; the slot's current files are saved to <dir> first\n"
                         "  --thermal-info      read log_f0+3840 and print Flash thermal compensation record\n"
-                        "  --thermal-write <slope1> <dd_static> [--t-cal C --t-knee C --alpha-f F]\n"
+                        "  --thermal-write <slope1> <dd_static> --t-knee C --t-upper C [--t-cal C --alpha-f F]\n"
                         "                      --serial <S> [--backup <dir> --commit]\n"
-                        "                      write per-unit 2-point thermal parameters to log_f0+3840\n"
+                        "                      write per-unit CNDTHRM1 v1 thermal parameters to log_f0+3840\n"
                         "  --thermal-erase --serial <S> [--backup <dir> --commit]\n"
                         "                      erase the CNDTHRM1 record at log_f0+3840 back to zeros\n"
                         "  --depth-dev <node>  the depth pin for --z14; found from the control node's\n"
@@ -1446,6 +1465,11 @@ int main(int argc, char** argv) {
                         argv[0]);
             return 0;
         } else { std::printf("unknown option: %s\n", a.c_str()); return 2; }
+    }
+
+    if (thermal_args.write && (!thermal_args.has_t_knee || !thermal_args.has_t_upper)) {
+        std::printf("--thermal-write requires --t-knee <C> and --t-upper <C> (see --help)\n");
+        return 2;
     }
 
     std::printf("=======================================================\n"

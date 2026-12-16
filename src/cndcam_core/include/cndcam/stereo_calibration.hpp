@@ -142,6 +142,33 @@ struct CalibrationCorrection {
 
 // The whole calibration of one module: the file, and what an EEPROM holds.
 // One solve and the modes derived from it. CALIBRATION_FORMAT.md.
+// Sentinel value indicating a temperature field in CalibrationThermal has not been measured.
+inline constexpr double kUnsetThermalTempC = -1000.0;
+
+inline bool isThermalTempSet(double temp_c) {
+    return temp_c > -273.15 && temp_c == temp_c;
+}
+
+// Calibration temperature & empirical thermal drift metadata carried inside
+// calibration YAML and GMSL EEPROM (`thermal:` mapping, optional in v1/v2).
+struct CalibrationThermal {
+    bool present = false;
+    std::string model_profile;         // e.g. "cns101", "cnd100"
+    double t_cal_c = kUnsetThermalTempC;  // Representative temp across kept views (degC)
+    double t_min_c = kUnsetThermalTempC;  // Min temp across kept views (degC)
+    double t_max_c = kUnsetThermalTempC;  // Max temp across kept views (degC)
+    int samples = -1;                  // Count of kept views with valid temp (<0 = unknown)
+    double t_knee_c = kUnsetThermalTempC; // Disparity/vergence drift onset P1 (degC)
+    double t_upper_c = kUnsetThermalTempC; // Disparity/vergence saturation P2 (degC; > t_knee_c)
+    double alpha_f_per_c = 0.0;        // Relative focal expansion (1/degC)
+    double dd_slope1_px_per_c = 0.0;   // Linear disparity shift slope in [P1, P2] (px/degC @ ref_fx)
+    double dd_static_px = 0.0;         // Static disparity offset at reference_fx_px (px)
+    double reference_fx_px = 0.0;      // Reference fx for dd_slope* / dd_static_px (px)
+    double dy_slope_px_per_c = 0.0;    // Rectified epipolar |dy| thermal slope (px/degC)
+    std::string measured_at;           // ISO-8601 UTC timestamp
+    std::string method;                // Provenance string (e.g. "capture_qc_log+thermal_drift")
+};
+
 struct StereoCalibration {
     CalibrationIdentity identity;
     DistortionModel distortion_model = DistortionModel::None;
@@ -164,6 +191,7 @@ struct StereoCalibration {
     // Applied by expandCalibrationMode() on top of R2. The solve above is left
     // as it was measured, so removing this restores it exactly.
     CalibrationCorrection correction;
+    CalibrationThermal thermal;
 };
 
 // Precomputed runtime parameters for ONE resolution, as the rectifier and the
@@ -191,6 +219,7 @@ struct StereoRectifyParams {
     // The correction R2 already carries -- expandCalibrationMode() or
     // applyRectifyCorrection() put it there. For reporting; never apply again.
     RectifyCorrection correction;
+    CalibrationThermal thermal;
 
     int outputWidth()  const { return rect_width  > 0 ? rect_width  : left.width; }
     int outputHeight() const { return rect_height > 0 ? rect_height : left.height; }

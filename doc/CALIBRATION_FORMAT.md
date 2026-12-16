@@ -352,3 +352,31 @@ in the depth scale, is not part of it. One correction serves every mode.
   to be recalibrated with a target. A block is also refused on reading when it
   is larger than that against the solve.
 
+---
+
+## 11. Calibration temperature & thermal drift metadata (optional `thermal`)
+
+A calibration solve (and the EEPROM on CNS101 / CND modules) may carry an optional
+`thermal` map recording the temperature at which the views were captured and/or
+the model's thermal drift coefficients (focal expansion, vergence disparity shift,
+and epipolar row shift). Absence leaves `thermal.present` false and does not
+change `format_version`:
+
+```yaml
+thermal:
+   model_profile: cns101
+   t_cal_c: 29.4          # representative temperature across kept views (degC)
+   t_min_c: 27.1
+   t_max_c: 32.8
+   samples: 45
+   t_knee_c: 28.0
+   t_upper_c: 40.5
+   alpha_f_per_c: 2.19e-04
+   dd_slope1_px_per_c: -4.28e-02
+   dd_static_px: 0.0
+   reference_fx_px: 780.0
+   dy_slope_px_per_c: 2.20e-02
+   measured_at: "2026-12-16T03:00:00Z"
+   method: "capture_qc_log+thermal_drift"
+```
+

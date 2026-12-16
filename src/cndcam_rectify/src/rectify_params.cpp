@@ -155,6 +155,26 @@ void readModeQc(const cv::FileNode& node, CalibrationModeQc& q) {
     q.present = !verdict.empty();
 }
 
+void readThermal(const cv::FileNode& node, CalibrationThermal& t) {
+    if (node.empty() || !node.isMap()) return;
+    bool any = false;
+    any |= readIf(node["model_profile"], t.model_profile);
+    any |= readIf(node["t_cal_c"], t.t_cal_c);
+    any |= readIf(node["t_min_c"], t.t_min_c);
+    any |= readIf(node["t_max_c"], t.t_max_c);
+    any |= readIf(node["samples"], t.samples);
+    any |= readIf(node["t_knee_c"], t.t_knee_c);
+    any |= readIf(node["t_upper_c"], t.t_upper_c);
+    any |= readIf(node["alpha_f_per_c"], t.alpha_f_per_c);
+    any |= readIf(node["dd_slope1_px_per_c"], t.dd_slope1_px_per_c);
+    any |= readIf(node["dd_static_px"], t.dd_static_px);
+    any |= readIf(node["reference_fx_px"], t.reference_fx_px);
+    any |= readIf(node["dy_slope_px_per_c"], t.dy_slope_px_per_c);
+    any |= readIf(node["measured_at"], t.measured_at);
+    any |= readIf(node["method"], t.method);
+    t.present = any;
+}
+
 bool readMode(const cv::FileNode& node, std::size_t index, CalibrationMode& m, std::string* why) {
     const std::string where = "modes[" + std::to_string(index) + "]";
     if (!node.isMap()) return fail(why, where + " is not a map");
@@ -215,6 +235,7 @@ bool parseInto(const cv::FileStorage& fs, StereoCalibration& out, std::string* w
 
     readIf(fs["qc_at"], cal.qc_at);
     readIf(fs["qc_tool"], cal.qc_tool);
+    readThermal(fs["thermal"], cal.thermal);
 
     const cv::FileNode modes = fs["modes"];
     if (modes.empty() || !modes.isSeq()) return fail(why, "modes is missing");
@@ -348,6 +369,32 @@ void writeBody(cv::FileStorage& fs, const StereoCalibration& c) {
 
     if (!c.qc_at.empty())   fs << "qc_at" << c.qc_at;
     if (!c.qc_tool.empty()) fs << "qc_tool" << c.qc_tool;
+
+    if (c.thermal.present) {
+        const CalibrationThermal& th = c.thermal;
+        fs << "thermal" << "{";
+        if (!th.model_profile.empty()) fs << "model_profile" << th.model_profile;
+        if (isThermalTempSet(th.t_cal_c)) fs << "t_cal_c" << th.t_cal_c;
+        if (isThermalTempSet(th.t_min_c)) fs << "t_min_c" << th.t_min_c;
+        if (isThermalTempSet(th.t_max_c)) fs << "t_max_c" << th.t_max_c;
+        if (th.samples >= 0) fs << "samples" << th.samples;
+        if (isThermalTempSet(th.t_knee_c)) fs << "t_knee_c" << th.t_knee_c;
+        if (isThermalTempSet(th.t_upper_c)) fs << "t_upper_c" << th.t_upper_c;
+        const bool has_curve =
+            th.reference_fx_px > 0.0 || th.alpha_f_per_c != 0.0 ||
+            th.dd_slope1_px_per_c != 0.0 || th.dd_static_px != 0.0 ||
+            th.dy_slope_px_per_c != 0.0;
+        if (has_curve) {
+            fs << "alpha_f_per_c" << th.alpha_f_per_c;
+            fs << "dd_slope1_px_per_c" << th.dd_slope1_px_per_c;
+            fs << "dd_static_px" << th.dd_static_px;
+            fs << "reference_fx_px" << th.reference_fx_px;
+            fs << "dy_slope_px_per_c" << th.dy_slope_px_per_c;
+        }
+        if (!th.measured_at.empty()) fs << "measured_at" << th.measured_at;
+        if (!th.method.empty())      fs << "method" << th.method;
+        fs << "}";
+    }
 
     if (c.correction.present) {
         const CalibrationCorrection& k = c.correction;
@@ -497,6 +544,7 @@ bool expandCalibrationMode(const StereoCalibration& c, std::size_t index, Stereo
     p.qc = m.qc;
     p.sensor_mode = m.sensor_mode;
     std::copy(m.read, m.read + 4, p.read);
+    p.thermal = c.thermal;
     if (c.correction.present) p = applyRectifyCorrection(p, c.correction.value);
     out = p;
     return true;

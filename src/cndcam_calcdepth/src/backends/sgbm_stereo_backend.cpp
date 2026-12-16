@@ -220,7 +220,22 @@ void SgbmStereoBackend::close() {
     cuda_.reset();
 }
 bool SgbmStereoBackend::isOpen() const   { return is_open_; }
-Intrinsics SgbmStereoBackend::intrinsics() const { return intr_; }
+Intrinsics SgbmStereoBackend::intrinsics() const {
+    Intrinsics out = intr_;
+    const double fs = thermal_focal_scale_.load(std::memory_order_relaxed);
+    out.fx *= fs;
+    out.fy *= fs;
+    return out;
+}
+
+void SgbmStereoBackend::setThermalCompensation(double focal_scale, double disparity_shift_px) {
+    const double fs = (std::isfinite(focal_scale) && focal_scale > 0.0)
+                          ? std::clamp(focal_scale, 0.5, 2.0)
+                          : 1.0;
+    const double dd = std::isfinite(disparity_shift_px) ? disparity_shift_px : 0.0;
+    thermal_focal_scale_.store(fs, std::memory_order_relaxed);
+    thermal_dd_px_.store(dd, std::memory_order_relaxed);
+}
 
 // Reconfigure disparity-stage filters at runtime without reopening. The matcher objects themselves are created in open().
 void SgbmStereoBackend::setFilterParams(const StereoParams& p) {
@@ -268,9 +283,12 @@ bool SgbmStereoBackend::calcCudaWithLease(const CudaImageBuffer& left, const Cud
         last_status_ = Status::Error(StatusCode::InvalidParam, "empty CUDA input image");
         return false;
     }
+    const double fscale = thermal_focal_scale_.load(std::memory_order_relaxed);
+    const double dd_full = thermal_dd_px_.load(std::memory_order_relaxed);
     detail::SgbmCudaFrameParams fp;
     fp.sx = cuda_->computeScale(left.width, left.height);
-    fp.fxb_mm = (intr_.fx * fp.sx) * baseline_m_ * 1000.0;
+    fp.fxb_mm = (intr_.fx * fscale * fp.sx) * baseline_m_ * 1000.0;
+    fp.dd_compute_px = dd_full * fp.sx;
     fp.crop_x = cropColumns(fp.sx, left.width);
     std::string why;
     if (!cuda_->compute(left, right, lease, fp, out, why)) {
@@ -278,6 +296,8 @@ bool SgbmStereoBackend::calcCudaWithLease(const CudaImageBuffer& left, const Cud
         return false;
     }
     Intrinsics output_intr = intr_;
+    output_intr.fx *= fscale;
+    output_intr.fy *= fscale;
     output_intr.width = left.width - fp.crop_x;
     output_intr.height = left.height;
     output_intr.cx -= fp.crop_x;
@@ -293,12 +313,15 @@ bool SgbmStereoBackend::calcCudaWithLease(const CudaImageBuffer& left, const Cud
 
 bool SgbmStereoBackend::calcImpl(const ImageBuffer& left, const ImageBuffer& right, Frame& out) {
     if (!is_open_) return false;
+    const double fscale = thermal_focal_scale_.load(std::memory_order_relaxed);
+    const double dd_full = thermal_dd_px_.load(std::memory_order_relaxed);
     if (use_cuda_) {
         // A host pair on the CUDA path: matched on the GPU, returned on the
         // host (depth, color, confidence, disparity) as the CPU path does.
         detail::SgbmCudaFrameParams fp;
         fp.sx = cuda_->computeScale(left.width, left.height);
-        fp.fxb_mm = (intr_.fx * fp.sx) * baseline_m_ * 1000.0;
+        fp.fxb_mm = (intr_.fx * fscale * fp.sx) * baseline_m_ * 1000.0;
+        fp.dd_compute_px = dd_full * fp.sx;
         fp.crop_x = cropColumns(fp.sx, left.width);
         std::string why;
         if (!cuda_->computeHost(left, right, fp, out, why)) {
@@ -306,6 +329,8 @@ bool SgbmStereoBackend::calcImpl(const ImageBuffer& left, const ImageBuffer& rig
             return false;
         }
         Intrinsics output_intr = intr_;
+        output_intr.fx *= fscale;
+        output_intr.fy *= fscale;
         output_intr.width = left.width - fp.crop_x;
         output_intr.height = left.height;
         output_intr.cx -= fp.crop_x;
@@ -363,7 +388,8 @@ bool SgbmStereoBackend::calcImpl(const ImageBuffer& left, const ImageBuffer& rig
     // Convert the engine's disparity (after WLS when enabled) to depth in
     // millimetres (Z16). Post-processing filters are not applied here: callers
     // run cndcam_depthfilter on Frame::depth or Frame::disparity themselves.
-    const double fxb_mm = (intr_.fx * sx) * baseline_m_ * 1000.0;  // (fx·s)·baseline [mm]
+    const double fxb_mm = (intr_.fx * fscale * sx) * baseline_m_ * 1000.0;  // (fx·s)·baseline [mm]
+    const double dd_compute_px = dd_full * sx;
     cv::Mat depth_s(disp_use.rows, disp_use.cols, CV_16UC1, cv::Scalar(0));
     // Disparity in output (full-resolution) pixels: d_full = d_compute / s, so
     // it matches Frame::depth's grid and intrinsics.fx.
@@ -373,12 +399,15 @@ bool SgbmStereoBackend::calcImpl(const ImageBuffer& left, const ImageBuffer& rig
         uint16_t*    zptr = depth_s.ptr<uint16_t>(y);
         float*       fptr = disp_s.ptr<float>(y);
         for (int x = 0; x < disp_use.cols; ++x) {
-            const double d = dptr[x] / 16.0;   // Disparity in pixels at the compute resolution
-            if (d > 0.0) {
-                const double z = fxb_mm / d;
-                if (z > 0.0 && z < 65535.0) {
-                    zptr[x] = static_cast<uint16_t>(z);
-                    fptr[x] = static_cast<float>(d / sx);
+            const double raw_d = dptr[x] / 16.0;   // Disparity in pixels at the compute resolution
+            if (raw_d > 0.0) {
+                const double d = raw_d - dd_compute_px;
+                if (d > 0.0) {
+                    const double z = fxb_mm / d;
+                    if (z > 0.0 && z < 65535.0) {
+                        zptr[x] = static_cast<uint16_t>(z);
+                        fptr[x] = static_cast<float>(d / sx);
+                    }
                 }
             }
         }
@@ -416,6 +445,8 @@ bool SgbmStereoBackend::calcImpl(const ImageBuffer& left, const ImageBuffer& rig
         color = cv::Mat(gl.rows, gl.cols, CV_8UC3, cv::Scalar(0, 0, 0));
 
     Intrinsics output_intr = intr_;
+    output_intr.fx *= fscale;
+    output_intr.fy *= fscale;
     output_intr.width = gl.cols;
     output_intr.height = gl.rows;
 

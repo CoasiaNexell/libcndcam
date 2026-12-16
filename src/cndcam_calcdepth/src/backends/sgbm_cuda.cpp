@@ -177,7 +177,8 @@ bool SgbmCuda::compute(const CudaImageBuffer& left, const CudaImageBuffer& right
                                    o->depth.data, o->depth.step,
                                    o->disparity.data, o->disparity.step,
                                    o->confidence.data, o->confidence.step,
-                                   ow, oh, full_w, full_h, crop, fp.fxb_mm, fp.sx, cs)) {
+                                   ow, oh, full_w, full_h, crop, fp.fxb_mm, fp.sx, cs,
+                                   fp.dd_compute_px)) {
             why = "depth kernel launch failed";
             return false;
         }

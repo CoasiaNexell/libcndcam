@@ -3,14 +3,17 @@
 #pragma once
 
 #include "cndcam/depth_capabilities.hpp"
+#include "cndcam/thermal_model.hpp"
 #include "esp876_depth.hpp"
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <utility>
@@ -29,37 +32,14 @@ inline constexpr std::size_t   kFlashThermalRecordSize = 64;
 inline constexpr char          kFlashThermalMagic[8] = {'C', 'N', 'D', 'T', 'H', 'R', 'M', '1'};
 inline constexpr std::uint16_t kFlashThermalVersion = 1;
 
-inline double clampTemperature(double temp_c, const ThermalDepthConfig& m) {
-    if (!std::isfinite(temp_c)) return m.t_cal_c;
-    const double lo = std::min(m.t_min_clamp_c, m.t_max_clamp_c);
-    const double hi = std::max(m.t_min_clamp_c, m.t_max_clamp_c);
-    return std::clamp(temp_c, lo, hi);
-}
-
-inline double thermalFocalScale(double temp_c, const ThermalDepthConfig& m) {
-    if (!m.enabled) return 1.0;
-    const double t = clampTemperature(temp_c, m);
-    const double s = 1.0 + m.alpha_f_per_c * (t - m.t_cal_c);
-    return std::clamp(s, 0.5, 2.0);
-}
-
-inline double thermalResolutionScale(double fx0_px, const ThermalDepthConfig& m) {
-    if (fx0_px <= 0.0 || m.reference_fx_px <= 0.0) return 1.0;
-    return fx0_px / m.reference_fx_px;
-}
-
-/// Disparity shift (pixels at fx0_px resolution) to subtract from raw
-/// hardware disparity so compensated depth tracks true object distance.
-inline double thermalDisparityShiftPx(double fx0_px, double temp_c, const ThermalDepthConfig& m) {
-    if (!m.enabled) return 0.0;
-    const double t = clampTemperature(temp_c, m);
-    const double dt_t = std::max(0.0, t - m.t_knee_c);
-    const double dt_cal = std::max(0.0, m.t_cal_c - m.t_knee_c);
-    const double dd_verg_1280 =
-        m.dd_slope1_px_per_c * (dt_t - dt_cal) +
-        m.dd_slope2_px_per_c2 * (dt_t * dt_t - dt_cal * dt_cal);
-    return thermalResolutionScale(fx0_px, m) * (m.dd_static_1280_px + dd_verg_1280);
-}
+using cndcam::thermal::ThermalRuntimeState;
+using cndcam::thermal::clampTemperature;
+using cndcam::thermal::updateEmaTemperature;
+using cndcam::thermal::rawThermalFocalScale;
+using cndcam::thermal::thermalFocalScale;
+using cndcam::thermal::thermalResolutionScale;
+using cndcam::thermal::thermalDisparityShift1280Px;
+using cndcam::thermal::thermalDisparityShiftPx;
 
 inline double applyDistanceLutMm(double z_mm,
                                  const std::vector<std::pair<double, double>>& lut) {
@@ -84,17 +64,14 @@ inline double applyDistanceLutMm(double z_mm,
     return z_mm;
 }
 
-/// Core scalar conversion shared by both D11/D8 zd_table and Z14 lookup tables.
-/// Returns compensated depth in millimetres clamped to [1, 16382], or 0 when
-/// invalid/out-of-range.
-inline std::uint16_t compensateFromDisparityPx(double raw_disparity_px,
-                                               double fx0_px,
-                                               double baseline_m,
-                                               double temp_c,
-                                               const ThermalDepthConfig& m) {
+/// Core scalar conversion with explicit focal_scale and disparity shift (px).
+inline std::uint16_t compensateFromDisparityExplicitPx(double raw_disparity_px,
+                                                       double fx0_px,
+                                                       double baseline_m,
+                                                       double focal_scale,
+                                                       double dd_px,
+                                                       const ThermalDepthConfig& m) {
     if (!(raw_disparity_px > 0.0) || !(fx0_px > 0.0) || !(baseline_m > 0.0)) return 0;
-    const double focal_scale = thermalFocalScale(temp_c, m);
-    const double dd_px = thermalDisparityShiftPx(fx0_px, temp_c, m);
     const double d_true = raw_disparity_px - dd_px;
     if (!(d_true > 0.0)) return 0;
 
@@ -105,6 +82,39 @@ inline std::uint16_t compensateFromDisparityPx(double raw_disparity_px,
     return static_cast<std::uint16_t>(z_mm + 0.5);
 }
 
+/// Core scalar conversion shared by both D11/D8 zd_table and Z14 lookup tables.
+/// Returns compensated depth in millimetres clamped to [1, 16382], or 0 when
+/// invalid/out-of-range.
+inline std::uint16_t compensateFromDisparityPx(double raw_disparity_px,
+                                               double fx0_px,
+                                               double baseline_m,
+                                               double temp_c,
+                                               const ThermalDepthConfig& m) {
+    const double focal_scale = thermalFocalScale(temp_c, m);
+    const double dd_px = thermalDisparityShiftPx(fx0_px, temp_c, m);
+    return compensateFromDisparityExplicitPx(raw_disparity_px, fx0_px, baseline_m,
+                                             focal_scale, dd_px, m);
+}
+
+inline void buildCompensatedZdTableWithParams(double fx0_px,
+                                              double baseline_m,
+                                              double focal_scale,
+                                              double dd_1280_px,
+                                              const ThermalDepthConfig& m,
+                                              std::vector<std::uint8_t>& out) {
+    out.assign(kZdTableBytes, 0);
+    if (!(fx0_px > 0.0) || !(baseline_m > 0.0)) return;
+    const double dd_px = m.enabled ? (thermalResolutionScale(fx0_px, m) * dd_1280_px) : 0.0;
+    const double fscale = m.enabled ? std::clamp(focal_scale, 0.5, 2.0) : 1.0;
+    for (std::size_t code = 2; code < kZdTableEntries; ++code) {
+        const double d_raw = static_cast<double>(code - 1) / 8.0;
+        const std::uint16_t v = compensateFromDisparityExplicitPx(
+            d_raw, fx0_px, baseline_m, fscale, dd_px, m);
+        out[code * 2] = static_cast<std::uint8_t>(v >> 8);
+        out[code * 2 + 1] = static_cast<std::uint8_t>(v & 0xFF);
+    }
+}
+
 /// Builds a 2048-entry, 14-bit BIG-endian eSP876 ZD lookup table with thermal
 /// and disparity compensation baked in (zero per-pixel runtime overhead for
 /// D11/D8 disparity modes).
@@ -113,13 +123,29 @@ inline void buildCompensatedZdTable(double fx0_px,
                                     double temp_c,
                                     const ThermalDepthConfig& m,
                                     std::vector<std::uint8_t>& out) {
-    out.assign(kZdTableBytes, 0);
-    if (!(fx0_px > 0.0) || !(baseline_m > 0.0)) return;
-    for (std::size_t code = 2; code < kZdTableEntries; ++code) {
-        const double d_raw = static_cast<double>(code - 1) / 8.0;
-        const std::uint16_t v = compensateFromDisparityPx(d_raw, fx0_px, baseline_m, temp_c, m);
-        out[code * 2] = static_cast<std::uint8_t>(v >> 8);
-        out[code * 2 + 1] = static_cast<std::uint8_t>(v & 0xFF);
+    buildCompensatedZdTableWithParams(fx0_px, baseline_m, thermalFocalScale(temp_c, m),
+                                      thermalDisparityShift1280Px(temp_c, m), m, out);
+}
+
+inline void buildZ14CompLutWithParams(double fx0_px,
+                                      double baseline_m,
+                                      double focal_scale,
+                                      double dd_1280_px,
+                                      const ThermalDepthConfig& m,
+                                      std::vector<std::uint16_t>& out) {
+    out.assign(kZ14LutEntries, 0);
+    const bool identity = !m.enabled || !(fx0_px > 0.0) || !(baseline_m > 0.0);
+    if (identity) {
+        for (std::size_t z = 1; z < kZ14LutEntries; ++z)
+            out[z] = static_cast<std::uint16_t>(z);
+        return;
+    }
+    const double dd_px = thermalResolutionScale(fx0_px, m) * dd_1280_px;
+    const double fscale = std::clamp(focal_scale, 0.5, 2.0);
+    const double numerator_mm = fx0_px * baseline_m * 1000.0;
+    for (std::size_t z = 1; z < kZ14LutEntries; ++z) {
+        const double d_raw = numerator_mm / static_cast<double>(z);
+        out[z] = compensateFromDisparityExplicitPx(d_raw, fx0_px, baseline_m, fscale, dd_px, m);
     }
 }
 
@@ -130,18 +156,8 @@ inline void buildZ14CompLut(double fx0_px,
                             double temp_c,
                             const ThermalDepthConfig& m,
                             std::vector<std::uint16_t>& out) {
-    out.assign(kZ14LutEntries, 0);
-    const bool identity = !m.enabled || !(fx0_px > 0.0) || !(baseline_m > 0.0);
-    if (identity) {
-        for (std::size_t z = 1; z < kZ14LutEntries; ++z)
-            out[z] = static_cast<std::uint16_t>(z);
-        return;
-    }
-    const double numerator_mm = fx0_px * baseline_m * 1000.0;
-    for (std::size_t z = 1; z < kZ14LutEntries; ++z) {
-        const double d_raw = numerator_mm / static_cast<double>(z);
-        out[z] = compensateFromDisparityPx(d_raw, fx0_px, baseline_m, temp_c, m);
-    }
+    buildZ14CompLutWithParams(fx0_px, baseline_m, thermalFocalScale(temp_c, m),
+                              thermalDisparityShift1280Px(temp_c, m), m, out);
 }
 
 /// In-place remapping of a Z16 frame decoded from hardware Z14 millimetres.
@@ -201,9 +217,7 @@ inline bool captureThermalCalibrationPoint(double ground_truth_m,
     const double cur_dd_px = thermalDisparityShiftPx(fx0_px, temp_c, active_cfg);
     const double d_raw = (fx0_px * cur_fscale * baseline_m) / measured_m + cur_dd_px;
 
-    ThermalDepthConfig target_focal_cfg = active_cfg;
-    target_focal_cfg.enabled = true;
-    const double target_fscale = thermalFocalScale(temp_c, target_focal_cfg);
+    const double target_fscale = rawThermalFocalScale(temp_c, active_cfg);
     const double d_target = (fx0_px * target_fscale * baseline_m) / ground_truth_m;
 
     const double req_dd_1280 = (d_raw - d_target) / res_scale;
@@ -217,8 +231,9 @@ inline bool captureThermalCalibrationPoint(double ground_truth_m,
     return true;
 }
 
-/// Solves per-unit `dd_slope1_px_per_c` and `dd_static_1280_px` from two
-/// `ThermalCalibrationPoint`s taken at distinct active temperatures above `t_knee_c`.
+/// Solves per-unit two-point P1/P2 bounded linear parameters (`t_knee_c = P1`,
+/// `t_upper_c = P2`, `dd_slope1_px_per_c`, `dd_static_1280_px`) from two
+/// `ThermalCalibrationPoint`s separated by at least 3.0 degC.
 inline bool solveThermalTwoPointCalibration(const ThermalCalibrationPoint& p1,
                                             const ThermalCalibrationPoint& p2,
                                             ThermalDepthConfig& in_out_cfg,
@@ -232,28 +247,31 @@ inline bool solveThermalTwoPointCalibration(const ThermalCalibrationPoint& p1,
         !std::isfinite(p2.disparity_req_1280_px)) {
         return fail("invalid thermal calibration point(s)");
     }
-    const double u_cal = std::max(0.0, in_out_cfg.t_cal_c - in_out_cfg.t_knee_c);
     const double t1 = clampTemperature(p1.temperature_c, in_out_cfg);
     const double t2 = clampTemperature(p2.temperature_c, in_out_cfg);
-    const double u1 = std::max(0.0, t1 - in_out_cfg.t_knee_c) - u_cal;
-    const double u2 = std::max(0.0, t2 - in_out_cfg.t_knee_c) - u_cal;
-    const double du = u2 - u1;
-    if (std::abs(du) < 1.5)
-        return fail("active temperature separation above t_knee_c must be at least 1.5 degC");
+    if (std::abs(t2 - t1) < 3.0)
+        return fail("temperature separation |T2 - T1| must be at least 3.0 degC");
 
-    const double s1 = (p2.disparity_req_1280_px - p1.disparity_req_1280_px) / du;
-    const double dd_st = p1.disparity_req_1280_px - s1 * u1;
-    if (!std::isfinite(s1) || !std::isfinite(dd_st) || std::abs(s1) > 0.5 || std::abs(dd_st) > 5.0)
-        return fail("solved thermal parameters outside plausible physical range");
+    const bool p1_first = (t1 < t2);
+    const double lo_t = p1_first ? t1 : t2;
+    const double hi_t = p1_first ? t2 : t1;
+    const double lo_dd = p1_first ? p1.disparity_req_1280_px : p2.disparity_req_1280_px;
+    const double hi_dd = p1_first ? p2.disparity_req_1280_px : p1.disparity_req_1280_px;
+
+    const double s1 = (hi_dd - lo_dd) / (hi_t - lo_t);
+    if (!std::isfinite(s1) || std::abs(s1) > 0.5)
+        return fail("solved thermal slope outside plausible physical range");
 
     in_out_cfg.enabled = true;
+    in_out_cfg.t_knee_c = lo_t;
+    in_out_cfg.t_upper_c = hi_t;
     in_out_cfg.dd_slope1_px_per_c = s1;
-    in_out_cfg.dd_slope2_px_per_c2 = 0.0;
-    in_out_cfg.dd_static_1280_px = dd_st;
+    // Zero static offset at t_cal so capture setup distance error does not bias dd_static_1280_px.
+    in_out_cfg.dd_static_1280_px = 0.0;
     return true;
 }
 
-// --- Flash record encoding ("CNDTHRM1", 64 bytes @ offset 3840 in log_f0) -----
+// --- Flash record encoding ("CNDTHRM1" 64 B v1 @ 3840) ---------------------
 
 namespace detail {
 
@@ -276,6 +294,12 @@ inline void putLe32(std::uint8_t* p, std::uint32_t v) {
     for (int k = 0; k < 4; ++k) p[k] = static_cast<std::uint8_t>((v >> (8 * k)) & 0xFFu);
 }
 
+inline void putLeF32(std::uint8_t* p, float f) {
+    std::uint32_t u = 0;
+    std::memcpy(&u, &f, sizeof(u));
+    putLe32(p, u);
+}
+
 inline void putLeF64(std::uint8_t* p, double d) {
     std::uint64_t u = 0;
     std::memcpy(&u, &d, sizeof(u));
@@ -289,6 +313,13 @@ inline std::uint16_t getLe16(const std::uint8_t* p) {
 inline std::uint32_t getLe32(const std::uint8_t* p) {
     return static_cast<std::uint32_t>(p[0]) | (static_cast<std::uint32_t>(p[1]) << 8) |
            (static_cast<std::uint32_t>(p[2]) << 16) | (static_cast<std::uint32_t>(p[3]) << 24);
+}
+
+inline float getLeF32(const std::uint8_t* p) {
+    const std::uint32_t u = getLe32(p);
+    float f = 0.0f;
+    std::memcpy(&f, &u, sizeof(f));
+    return f;
 }
 
 inline double getLeF64(const std::uint8_t* p) {
@@ -319,7 +350,8 @@ inline void encodeThermalFlashRecord(const ThermalDepthConfig& cfg,
     detail::putLeF64(out + 32, cfg.alpha_f_per_c);
     detail::putLeF64(out + 40, cfg.dd_slope1_px_per_c);
     detail::putLeF64(out + 48, cfg.dd_static_1280_px);
-    detail::putLe32(out + 56, detail::crc32Ieee(out, 56));
+    detail::putLeF32(out + 56, static_cast<float>(cfg.t_upper_c));
+    detail::putLe32(out + 60, detail::crc32Ieee(out, 60));
 }
 
 inline bool decodeThermalFlashRecord(const std::uint8_t* data,
@@ -328,7 +360,7 @@ inline bool decodeThermalFlashRecord(const std::uint8_t* data,
     if (!data || len < kFlashThermalRecordSize) return false;
     if (std::memcmp(data, kFlashThermalMagic, sizeof(kFlashThermalMagic)) != 0) return false;
     if (detail::getLe16(data + 8) != kFlashThermalVersion) return false;
-    if (detail::getLe32(data + 56) != detail::crc32Ieee(data, 56)) return false;
+    if (detail::getLe32(data + 60) != detail::crc32Ieee(data, 60)) return false;
 
     const std::uint16_t flags = detail::getLe16(data + 10);
     const double t_cal = detail::getLeF64(data + 16);
@@ -336,14 +368,23 @@ inline bool decodeThermalFlashRecord(const std::uint8_t* data,
     const double alpha_f = detail::getLeF64(data + 32);
     const double dd_slope1 = detail::getLeF64(data + 40);
     const double dd_static = detail::getLeF64(data + 48);
-    if (!std::isfinite(t_cal) || !std::isfinite(t_knee) || !std::isfinite(alpha_f) ||
-        !std::isfinite(dd_slope1) || !std::isfinite(dd_static)) {
+    const double t_upper = static_cast<double>(detail::getLeF32(data + 56));
+    if (!std::isfinite(t_cal) || !std::isfinite(t_knee) || !std::isfinite(t_upper) ||
+        !std::isfinite(alpha_f) || !std::isfinite(dd_slope1) || !std::isfinite(dd_static) ||
+        t_cal < -20.0 || t_cal > 100.0 ||
+        t_knee < -20.0 || t_knee > 100.0 ||
+        t_upper < -20.0 || t_upper > 100.0 ||
+        t_upper <= t_knee ||
+        std::abs(alpha_f) > 0.01 ||
+        std::abs(dd_slope1) > 0.5 ||
+        std::abs(dd_static) > 10.0) {
         return false;
     }
 
     in_out_cfg.enabled = (flags & 1u) != 0;
     in_out_cfg.t_cal_c = t_cal;
     in_out_cfg.t_knee_c = t_knee;
+    in_out_cfg.t_upper_c = t_upper;
     in_out_cfg.alpha_f_per_c = alpha_f;
     in_out_cfg.dd_slope1_px_per_c = dd_slope1;
     in_out_cfg.dd_static_1280_px = dd_static;
@@ -353,6 +394,11 @@ inline bool decodeThermalFlashRecord(const std::uint8_t* data,
 inline bool patchLogWithThermalRecord(std::vector<std::uint8_t>& log_blob,
                                         const ThermalDepthConfig& cfg,
                                         std::string* why = nullptr) {
+    if (!std::isfinite(cfg.t_knee_c) || !std::isfinite(cfg.t_upper_c) ||
+        cfg.t_upper_c <= cfg.t_knee_c) {
+        if (why) *why = "thermal record requires t_upper_c > t_knee_c";
+        return false;
+    }
     const std::size_t end = static_cast<std::size_t>(kFlashThermalRecordOffset) +
                             kFlashThermalRecordSize;
     if (log_blob.size() < end) {
@@ -395,9 +441,10 @@ inline std::string formatThermalConfigSummary(const ThermalDepthConfig* cfg) {
     if (!cfg) return "ERASED/BLANK";
     char buf[256];
     std::snprintf(buf, sizeof(buf),
-                  "enabled=%d slope1=%.6f dd_static=%.6f t_cal=%.2f t_knee=%.2f alpha_f=%.6e",
-                  cfg->enabled ? 1 : 0, cfg->dd_slope1_px_per_c, cfg->dd_static_1280_px,
-                  cfg->t_cal_c, cfg->t_knee_c, cfg->alpha_f_per_c);
+                  "enabled=%d slope1=%.6f dd_static=%.6f t_cal=%.2f t_knee=%.2f t_upper=%.2f alpha_f=%.6e",
+                  cfg->enabled ? 1 : 0,
+                  cfg->dd_slope1_px_per_c, cfg->dd_static_1280_px,
+                  cfg->t_cal_c, cfg->t_knee_c, cfg->t_upper_c, cfg->alpha_f_per_c);
     return std::string(buf);
 }
 
@@ -415,6 +462,10 @@ inline std::string describeThermalLogTail(const std::vector<std::uint8_t>& log_b
     }
     return "NON_BLANK_UNKNOWN";
 }
+
+using cndcam::thermal::ThermalEnvOverrideResult;
+using cndcam::thermal::applyThermalEnvOverridesWithLookup;
+using cndcam::thermal::applyThermalEnvOverrides;
 
 } // namespace esp876
 } // namespace cndcam

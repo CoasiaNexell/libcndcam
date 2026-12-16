@@ -3,13 +3,16 @@
 #include "cndcam/calc_depth_factory.hpp"
 #include "cndcam/factory.hpp"
 #include "cndcam/live_rectification.hpp"
+#include "cndcam/stereo_capabilities.hpp"
 #include "cndcam/stereo_pipeline.hpp"
+#include "cndcam/thermal_model.hpp"
 #include "check.hpp"
 
 #include <opencv2/core.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <chrono>
@@ -406,6 +409,90 @@ NXTEST_CASE(stereo_pipeline) {
         CHECK(engine->calcFrame(pair.left, pair.right, direct).ok());
         CHECK(direct.depth_compute == expected);
         CHECK(!direct.depth.empty() && direct.cuda_depth.empty());
+    }
+
+    // 6) CNS101 EEPROM CalibrationThermal -> StereoPipeline live thermal compensation.
+    {
+        class TempMockSource final : public IStereoRawSource, public IStereoBoardTemperature {
+        public:
+            explicit TempMockSource(std::shared_ptr<IStereoRawSource> inner)
+                : inner_(std::move(inner)) {}
+            bool open(const StereoOpenParams& params = {}) override { return inner_->open(params); }
+            void close() override { inner_->close(); }
+            bool isOpen() const override { return inner_->isOpen(); }
+            bool grab(StereoFrame& out) override { return inner_->grab(out); }
+            Status grabFrame(StereoFrame& out) override { return inner_->grabFrame(out); }
+            StereoIntrinsics intrinsics() const override { return inner_->intrinsics(); }
+            void* queryCapability(std::string_view id) override {
+                if (id == IStereoBoardTemperature::kId)
+                    return static_cast<IStereoBoardTemperature*>(this);
+                return inner_->queryCapability(id);
+            }
+            Result<double> boardTemperature() override {
+                return temp_c.load(std::memory_order_relaxed);
+            }
+            std::atomic<double> temp_c{28.0};
+        private:
+            std::shared_ptr<IStereoRawSource> inner_;
+        };
+
+        auto base_src = createStereoRawSource("synthetic");
+        auto src = std::make_shared<TempMockSource>(base_src);
+        StereoOpenParams open;
+        open.model = DeviceModel::CNS101;
+        open.width = width;
+        open.height = height;
+        CHECK(src->open(open));
+
+        StereoRectifyParams rp = rectify;
+        rp.identity.serial_num = "CSCNS20F2P2001";
+        rp.identity.stereo_model = "cns101";
+        rp.baseline_m = 0.019933;
+        rp.P1[0] = rp.left.fx;
+        rp.thermal.present = true;
+        rp.thermal.model_profile = "cns101";
+        rp.thermal.t_cal_c = 28.0;
+        rp.thermal.t_knee_c = 28.0;
+        rp.thermal.t_upper_c = 40.5;
+        rp.thermal.alpha_f_per_c = 2.19e-4;
+        rp.thermal.dd_slope1_px_per_c = -0.0428;
+        rp.thermal.dd_static_px = 0.0;
+        rp.thermal.reference_fx_px = 780.0;
+
+        StereoParams sp = makeStereoParams(rp, 96);
+        StereoPipeline pipeline;
+        CHECK(pipeline.open(rp, sp));
+        pipeline.setSource(src);
+
+        // Make updates immediate (no EMA lag) for deterministic unit testing.
+        ThermalDepthConfig cfg = pipeline.thermalCompensationConfig();
+        CHECK(cfg.enabled);
+        cfg.ema_alpha = 1.0;
+        pipeline.setThermalCompensationConfig(cfg);
+
+        Frame cold_frame;
+        CHECK(pipeline.grab(cold_frame));
+        const ThermalDepthStatus st_cold = pipeline.thermalCompensationStatus();
+        CHECK(st_cold.active);
+        CHECK_NEAR(st_cold.focal_scale, 1.0, 1e-9);
+        CHECK_NEAR(st_cold.disparity_shift_px, 0.0, 1e-9);
+        CHECK_NEAR(cold_frame.intrinsics.fx, rp.left.fx, 1e-6);
+
+        // Warm to 40.5 degC (plateau P2) and force immediate sample.
+        src->temp_c.store(40.5, std::memory_order_relaxed);
+        pipeline.setThermalCompensationConfig(cfg);
+        Frame hot_frame;
+        CHECK(pipeline.grab(hot_frame));
+        const ThermalDepthStatus st_hot = pipeline.thermalCompensationStatus();
+        const double expected_fscale = 1.0 + 2.19e-4 * (40.5 - 28.0);
+        const double expected_dd = (-0.0428 * (40.5 - 28.0)) * (rp.left.fx / 780.0);
+        CHECK(st_hot.active);
+        CHECK_NEAR(st_hot.focal_scale, expected_fscale, 1e-9);
+        CHECK_NEAR(st_hot.disparity_shift_px, expected_dd, 1e-9);
+        CHECK_NEAR(hot_frame.intrinsics.fx, rp.left.fx * expected_fscale, 1e-4);
+        CHECK_NEAR(hot_frame.intrinsics.fy, rp.left.fy * expected_fscale, 1e-4);
+        // SGBM Frame::disparity holds d_true (raw - dd), so Z = fx_eff * B / Frame::disparity.
+        checkDisparityMatchesDepth(hot_frame, width, height);
     }
 
     return nxtest::report("stereo_pipeline");

@@ -27,9 +27,10 @@ struct SgbmCudaConfig {
 
 // One frame's geometry, from the backend's shared settings.
 struct SgbmCudaFrameParams {
-    double fxb_mm = 0.0;         // (fx * sx) * baseline, at the compute scale
+    double fxb_mm = 0.0;         // (fx * focal_scale * sx) * baseline, at the compute scale
     double sx = 1.0;             // compute width / full width
     int crop_x = 0;              // columns cut from the left at full resolution
+    double dd_compute_px = 0.0;  // disparity shift at compute scale (dd_full_px * sx)
 };
 
 class SgbmCuda {
@@ -70,7 +71,8 @@ bool launchSgbmDepthKernel(const void* disp, size_t disp_step, int dw, int dh,
                            void* disparity, size_t disparity_step,
                            void* conf, size_t conf_step,
                            int ow, int oh, int full_w, int full_h, int crop_x,
-                           double fxb_mm, double sx, void* stream);
+                           double fxb_mm, double sx, void* stream,
+                           double dd_compute_px = 0.0);
 #endif
 
 } // namespace detail

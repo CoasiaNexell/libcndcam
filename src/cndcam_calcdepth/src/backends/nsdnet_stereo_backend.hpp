@@ -7,6 +7,7 @@
 #if defined(CNDCAM_CALCDEPTH_USE_CUDA)
 #include <opencv2/core/cuda.hpp>
 #endif
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -57,6 +58,7 @@ public:
     bool calcCudaWithLease(const CudaImageBuffer& left, const CudaImageBuffer& right,
                            const std::shared_ptr<void>& lease, Frame& out) override;
     Intrinsics intrinsics() const override;
+    void setThermalCompensation(double focal_scale, double disparity_shift_px) override;
     // Its own buffers only. The engine's activations and weights are
     // TensorRT's and are not in it.
     std::vector<MemoryItem> memoryUsage() const override;
@@ -172,6 +174,8 @@ private:
 
     bool               capture_disparity_ = false;  // Gates the lastDisparity() copy
     cv::Mat            last_disparity_;  // Content-cropped copy for lastDisparity()
+    std::atomic<double> thermal_focal_scale_{1.0};
+    std::atomic<double> thermal_dd_px_{0.0};
     uint64_t           seq_ = 0;
 };
 

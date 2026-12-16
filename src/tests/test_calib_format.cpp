@@ -362,11 +362,73 @@ void testCalibrationSource() {
 
 }
 
+void testThermalRoundTrip() {
+    StereoCalibration src = makeCalibration();
+    src.thermal.present = true;
+    src.thermal.model_profile = "cns101";
+    src.thermal.t_cal_c = 29.4375;
+    src.thermal.t_min_c = 27.125;
+    src.thermal.t_max_c = 32.875;
+    src.thermal.samples = 45;
+    src.thermal.t_knee_c = 28.0;
+    src.thermal.t_upper_c = 40.5;
+    src.thermal.alpha_f_per_c = 2.19e-4;
+    src.thermal.dd_slope1_px_per_c = -0.0428;
+    src.thermal.dd_static_px = 0.0;
+    src.thermal.reference_fx_px = 780.0;
+    src.thermal.dy_slope_px_per_c = 0.0220;
+    src.thermal.measured_at = "2026-12-16T03:00:00Z";
+    src.thermal.method = "capture_qc_log+thermal_drift";
+
+    std::string why;
+    const std::string text = emitStereoCalibrationYaml(src, &why);
+    CHECK(!text.empty());
+    StereoCalibration got;
+    CHECK(parseStereoCalibrationYaml(text, got, &why));
+    CHECK(emitStereoCalibrationYaml(got) == text);
+    CHECK(got.thermal.present);
+    CHECK(got.thermal.model_profile == "cns101");
+    CHECK_NEAR(got.thermal.t_cal_c, 29.4375, 1e-12);
+    CHECK_NEAR(got.thermal.t_min_c, 27.125, 1e-12);
+    CHECK_NEAR(got.thermal.t_max_c, 32.875, 1e-12);
+    CHECK(got.thermal.samples == 45);
+    CHECK_NEAR(got.thermal.t_knee_c, 28.0, 1e-12);
+    CHECK_NEAR(got.thermal.t_upper_c, 40.5, 1e-12);
+    CHECK_NEAR(got.thermal.alpha_f_per_c, 2.19e-4, 1e-12);
+    CHECK_NEAR(got.thermal.dd_slope1_px_per_c, -0.0428, 1e-12);
+    CHECK_NEAR(got.thermal.reference_fx_px, 780.0, 1e-12);
+    CHECK_NEAR(got.thermal.dy_slope_px_per_c, 0.0220, 1e-12);
+    CHECK(got.thermal.measured_at == "2026-12-16T03:00:00Z");
+    CHECK(got.thermal.method == "capture_qc_log+thermal_drift");
+
+    StereoRectifyParams p;
+    CHECK(expandCalibrationMode(got, 0, p));
+    CHECK(p.thermal.present);
+    CHECK_NEAR(p.thermal.t_cal_c, 29.4375, 1e-12);
+    CHECK_NEAR(p.thermal.dd_slope1_px_per_c, -0.0428, 1e-12);
+
+    // Partial thermal block (temperature only, no model curve yet).
+    StereoCalibration tempOnly = makeCalibration();
+    tempOnly.thermal.present = true;
+    tempOnly.thermal.t_cal_c = 25.5;
+    tempOnly.thermal.samples = 12;
+    const std::string text2 = emitStereoCalibrationYaml(tempOnly, &why);
+    CHECK(!text2.empty());
+    StereoCalibration got2;
+    CHECK(parseStereoCalibrationYaml(text2, got2, &why));
+    CHECK(got2.thermal.present);
+    CHECK_NEAR(got2.thermal.t_cal_c, 25.5, 1e-12);
+    CHECK(got2.thermal.samples == 12);
+    CHECK(!isThermalTempSet(got2.thermal.t_knee_c));
+    CHECK(got2.thermal.reference_fx_px == 0.0);
+}
+
 } // namespace
 
 NXTEST_CASE(calib_format) {
     testCalibrationSource();
     testRoundTrip();
+    testThermalRoundTrip();
     testExpandMatchesStereoRectify();
     testCropShiftsPrincipalPoint();
     testWideReadOutputDiffersFromInput();

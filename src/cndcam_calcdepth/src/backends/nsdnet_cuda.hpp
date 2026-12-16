@@ -57,7 +57,8 @@ bool launchNsdnetConfidenceMask(float* disparity, const float* confidence, int s
 bool launchNsdnetDepthKernel(const float* disparity, int disp_w, int disp_h,
                              uint16_t* depth, std::size_t depth_pitch,
                              uint8_t* confidence, std::size_t confidence_pitch,
-                             int width, int height, double fxb_mm, void* stream);
+                             int width, int height, double fxb_mm, void* stream,
+                             double dd_model_px = 0.0);
 
 } // namespace detail
 } // namespace cndcam

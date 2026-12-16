@@ -50,6 +50,14 @@ public:
 
     virtual Intrinsics intrinsics() const = 0;
 
+    // Update runtime thermal scale applied to left/right intrinsics (`fx`/`fy` * focal_scale)
+    // and static/thermal disparity offset subtracted from raw disparity (`d_true = d - dd_px`).
+    // Default no-op for backends that do not adjust metric scaling dynamically.
+    virtual void setThermalCompensation(double focal_scale, double disparity_shift_px) {
+        (void)focal_scale;
+        (void)disparity_shift_px;
+    }
+
     // Why the last open()/calc()/calcCuda() returned false; Ok after a success.
     virtual Status lastStatus() const { return Status::Ok(); }
     // open()/calc() with the reason as the result. A failure is never reported as
