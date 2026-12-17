@@ -54,6 +54,8 @@ How to write an entry:
   JetPack 6.2.1 and 7.2.2. Both the 20 mm and 60 mm baselines have disparity-only and confidence-map
   variants. The default cndcam-viewer config uses the v1.2 disparity-only engines. Update custom
   configs that reference the old bundled filenames.
+- Tutorials: the stereo camera example (`config_from_cam.json`) now uses the NSDNet v1.2
+  disparity-only engine for the 60 mm baseline.
 - The Jetson NSDNet model READMEs report v1.2 accuracy, inference latency and estimated FPS for
   both JetPack versions, with separate performance figures for inference with a confidence map.
 - cndcam-viewer: USB depth and GMSL stereo 3D views now use the same Z16 point-cloud processing on

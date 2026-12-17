@@ -1,5 +1,5 @@
 {
-    "engine": "../../resource/models/nsdnet_baseline60_960x540_large_base2_fp16_v1.0.engine",
+    "engine": "../../resource/models/nsdnet_baseline60_960x540_large_base2_fp16_v1.2.engine",
     "__comment_about_calibration" : "If the EEPROM is already programmed, calib.yaml is not needed.",
     "calibration": "",
     "__comment_about_module_profile": "Empty: the SW ISP module installed with the library (the released SW ISP takes no other).",
