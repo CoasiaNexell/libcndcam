@@ -56,10 +56,10 @@ cndcam_viewer_config:
             - { width: 2000, height: 1500, file: "../../resource/models/nsdnet_baseline60_960x720_large_base2_fp16_v1.2.engine" }
             - { width: 1920, height: 1440, file: "../../resource/models/nsdnet_baseline60_960x720_large_base2_fp16_v1.2.engine" }
             - { width: 1920, height: 1080, file: "../../resource/models/nsdnet_baseline60_960x540_large_base2_fp16_v1.2.engine" }
-            - { width: 1280, height: 960,  file: "../../resource/models/nsdnet_baseline60_640x480_small_base2_fp16_v1.2.engine" }
+            - { width: 1280, height: 960,  file: "../../resource/models/nsdnet_baseline60_640x480_nano_base2_fp16_v1.2.engine" }
         - baseline_mm: 20       # CNS101
           sizes:
             - { width: 2000, height: 1500, file: "../../resource/models/nsdnet_baseline20_960x720_large_base2_fp16_v1.2.engine" }
             - { width: 1920, height: 1440, file: "../../resource/models/nsdnet_baseline20_960x720_large_base2_fp16_v1.2.engine" }
             - { width: 1920, height: 1080, file: "../../resource/models/nsdnet_baseline20_960x540_large_base2_fp16_v1.2.engine" }
-            - { width: 1280, height: 960,  file: "../../resource/models/nsdnet_baseline20_640x480_small_base2_fp16_v1.2.engine" }
+            - { width: 1280, height: 960,  file: "../../resource/models/nsdnet_baseline20_640x480_nano_base2_fp16_v1.2.engine" }

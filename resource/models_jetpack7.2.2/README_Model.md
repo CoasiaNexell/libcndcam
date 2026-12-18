@@ -28,7 +28,7 @@ Files are named `nsdnet_baseline<B>_<W>x<H>_<variant>_base2_fp16_<version>.engin
 | --- | --- | --- |
 | `<B>` | Camera baseline the model is trained for (mm) | `20`, `60` |
 | `<W>x<H>` | Model input resolution | `960x720`, `960x540`, `640x480` |
-| `<variant>` | Model size ([Model Variants](#model-variants)) | `large`, `normal`, `small`, `nano` |
+| `<variant>` | Model size ([Model Variants](#model-variants)) | `large`, `normal`, `nano` |
 | `base2_fp16` | Build configuration (FP16 precision) | `base2_fp16` |
 | `<version>` | Model version | `v1.2` |
 
@@ -46,8 +46,7 @@ The *Epochs* column shows the training epoch target reported for each run, while
 | 960×720 | Normal | 30.31 | 4.15 M | 800 | 798 | 1.106 | 0.124904 | 30.6627 | 38.0426 |
 | 960×540 | Large | 27.76 | 4.75 M | 700 | 603 | 0.911 | **0.094219** | 26.3773 | 31.5474 |
 | 960×540 | Normal | 22.84 | 4.15 M | 600 | 582 | 0.927 | 0.098277 | 23.6011 | 28.8327 |
-| 640×480 | Small | 18.27 | 5.20 M | 700 | 648 | 1.195 | 0.135881 | 21.8994 | 25.0248 |
-| 640×480 | Nano | 15.23 | 4.57 M | 600 | 576 | 1.116 | 00.128500 | 15.4841 | 18.5299 |
+| 640×480 | Nano | 15.23 | 4.57 M | 600 | 576 | 1.116 | 00.128500 | 15.1747 | 18.5299 |
 
 ### 20 mm Baseline
 
@@ -57,8 +56,7 @@ The *Epochs* column shows the training epoch target reported for each run, while
 | 960×720 | Normal | 30.31 | 4.15 M | 600 | 576 | 1.116 | 0.128500 | 30.6627 | 38.0426 |
 | 960×540 | Large | 27.76 | 4.75 M | 500 | 482 | 0.946 | **0.102533** | 26.3773 | 31.5474 |
 | 960×540 | Normal | 22.84 | 4.15 M | 500 | 494 | 0.958 | 0.105111 | 23.6011 | 28.8327 |
-| 640×480 | Small | 18.27 | 5.20 M | 600 | 574 | 1.008 | 0.119572 | 21.9367 | 26.1448 |
-| 640×480 | Nano | 15.23 | 4.57 M | 600 | 448 | 0.955 | 0.112291 | 16.6370 | 18.4150 |
+| 640×480 | Nano | 15.23 | 4.57 M | 600 | 448 | 0.955 | 0.112291 | 15.2222 | 18.4150 |
 
 ## Performance Notes
 
@@ -66,7 +64,7 @@ The *Epochs* column shows the training epoch target reported for each run, while
 
 | Resolution | Variants | Latency without confidence map | Approx. FPS without confidence map | Latency with confidence map | Approx. FPS with confidence map |
 | --- | --- | ---: | ---: | ---: | ---: |
-| 640×480 | Small / Nano | 15.5–21.9 ms | 46–65 | 18.4–26.1 ms | 38–54 |
+| 640×480 | Nano | 15.17–21.9 ms | 66 | 18.4–26.1 ms | 54 |
 | 960×540 | Normal / Large | 23.6–26.4 ms | 38–42 | 28.8–31.5 ms | 32–35 |
 | 960×720 | Normal / Large | 30.7–34.4 ms | 29–33 | 38.0–41.8 ms | 24–26 |
 
