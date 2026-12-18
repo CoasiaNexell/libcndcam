@@ -79,9 +79,11 @@ with two FAKRA cables.
 
 | | CND100 | CND110 | CNS100 | CNS101 |
 |---|---|---|---|---|
-| Depth range | 0.23 – 5 m | 0.10 – 1 m | 0.19 – 2.83 m | 0.07 – 0.94 m |
+| Depth range | Varies by resolution\* | Varies by resolution\* | Varies by resolution & depth engine\* | Varies by resolution & depth engine\* |
 | Interface | USB 3.2 Gen 1 | USB 3.2 Gen 1 | GMSL2 | GMSL2 |
 | Operating temperature | 0 – 40 °C | 0 – 40 °C | -20 – 60 °C | -20 – 60 °C |
+
+\* Depth range varies with the selected resolution and baseline (and, on CNS cameras, with the host depth engine and disparity settings). Typical reference ranges are around 0.23 – 5 m (CND100), 0.10 – 1 m (CND110), 0.19 – 2.83 m (CNS100), and 0.07 – 0.94 m (CNS101).
 
 ### Resolution and Frame Rate
 
