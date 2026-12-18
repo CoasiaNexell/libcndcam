@@ -168,7 +168,7 @@ struct Frame : public FrameMeta {
     ImageBuffer confidence;  // Optional per-pixel confidence (GRAY8)
     Intrinsics  intrinsics;
     ImageBuffer disparity;   // optional 엔진 disparity (DISPARITY_F32, px)
-    double      disparity_baseline_m; // 정류 baseline. fx 와 함께 Z <-> disparity 변환
+    double      disparity_baseline_m; // 정렬 baseline. fx 와 함께 Z <-> disparity 변환
 };
 
 struct StereoFrame : public FrameMeta {

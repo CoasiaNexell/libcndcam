@@ -419,7 +419,7 @@ flowchart TB
 | 이름 | 종류 | 입력/의존 | 출력 | 정렬 | confidence | capability | 상태 |
 |---|---|---|---|---|---|---|---|
 | `cnd_usb` (XU 전송) | `IDepthCamera` | 커널 uvcvideo + V4L2. **벤더 SDK 불필요** (레이아웃 아카이브 필요) | `Frame(color=BGR8 또는 비어 있음, color_right 선택, depth=Z16 mm)` | 칩 dewarp 내장이라 `distortion=None`. fx/cx 는 `CNDCAM_CND_USB_CALIB` 에서 | 없음 | `ICaptureModeControl` / exposure / depth device — 장치가 답하는 것만 | 실동작, 220 모드 |
-| `cnd_usb` (스테레오 얼굴) | `IStereoRawSource` | 위와 같은 XU 전송, 컬러 핀만 | `StereoFrame(left/right=BGR8)` — 한 프레임의 좌우 절반 | 미정렬 또는 칩 정렬을 캡처 모드로 선택(초기값은 `CNDCAM_CND_USB_STEREO_MODE`) | 해당 없음 | `ICaptureModeControl` | 실동작, 30 모드 |
+| `cnd_usb` (스테레오 소스) | `IStereoRawSource` | 위와 같은 XU 전송, 컬러 핀만 | `StereoFrame(left/right=BGR8)` — 한 프레임의 좌우 절반 | 미정렬 또는 칩 정렬을 캡처 모드로 선택(초기값은 `CNDCAM_CND_USB_STEREO_MODE`) | 해당 없음 | `ICaptureModeControl` | 실동작, 30 모드 |
 | `cns_gmsl` | `IStereoRawSource` | Linux native V4L2 MMAP(+dma_buf zero-copy), OpenCV V4L2 fallback | `StereoFrame(left/right=BGR8 + cuda_left/right)` + stereo capture metadata. host 뷰는 소비자가 `IStereoHostFrames` 로 끄면 비어 있다 | 해당 없음 | 해당 없음 | `IStereoSensorControl` / `IStereoSensorModes` / `IStereoHostFrames` / `IStereoRawPlanes` / `IMemoryReport` / `IStereoStreamInfo` / `IStereoIspControl` / `ISensorExposureControl` / `IStereoBoardTemperature` (native 경로, 온도는 CS 보드). 캡처·좌우 짝맞춤·센서는 이 백엔드(`backends/tegra/`), ISP·AE/AWB 는 prebuilt libnexell_swisp(`nexell::swisp::IspSession`). libnexell_swisp 가 없는 플랫폼에서는 빌드되지 않음 | 실장치 경로 |
 | `image_pair` | `IStereoRawSource` | 파일 이미지 쌍 | `StereoFrame(left/right=BGR8)` | 해당 없음 | 해당 없음 | 없음 | 테스트용 |
 | `synthetic` | `IStereoRawSource` | 합성 패턴 생성 | `StereoFrame(left/right=BGR8)` | 해당 없음 | 해당 없음 | 없음 | 테스트용 |
@@ -545,7 +545,7 @@ flowchart LR
 stereo raw source 쪽은 `stereo_capabilities.hpp` 에 따로 있다.
 
 - `IStereoSyncControl`: hardware sync / 좌우 frame offset
-- `IStereoSensorControl`: 좌/우 개별 exposure·gain 과 공용 range. 두 눈이 독립 센서라 좌우를
+- `IStereoSensorControl`: 좌/우 개별 exposure·gain 과 공용 range. 좌우가 독립 센서라 노출·게인을
   따로 잡는다
 - `IStereoIspControl`: SW ISP 설정(AE, AWB, CCM, tone, noise reduction). 출력 형식은 open 때 정해져 여기 없다
 - `IStereoSensorModes`: 드라이버가 정의한 sensor mode 목록(해상도 + 지원 fps). 모드 전환은
@@ -912,7 +912,7 @@ ABI 표면을 작게 유지하고, 실제 필요가 확인된 기능부터 단�
   arm). 그래도 짝짓기는 필요하다 — 버퍼가 V4L2 에 늦게
   올라온 눈은 직전 프레임을 들고 있어서, 그대로 쌍을 만들면 한 프레임(33.3 ms) 어긋난다.
   짝짓기 스레드는 어긋난 경우 **뒤처진 눈의 다음 프레임을 한 번만** 기다리고, 간격이 줄 때만
-  교체한다. 상한이 핵심이다 — 상한 없이 재시도하면 스트림이 굶는다.
+  교체한다. 상한이 핵심이다 — 상한 없이 재시도하면 스트림이 중단(starve)된다.
 - `CNDCAM_WITH_JETSON_CAPTURE` 빌드에서는 raw Bayer 를 Nexell SW ISP(`nexell::swisp::IspSession`)가 GPU 에서
   처리한다. 버퍼는 `VIDIOC_EXPBUF` 로 내보낸 dma_buf 그대로(`nexell::swisp::Buffer::fromDmaBuf()`) 넘겨 업로드가
   없다. 내보내지 못한 버퍼는 매핑을 읽는다. ISP 가 다 읽을 때까지 버퍼를 드라이버에 돌려주지 않는다.
@@ -923,7 +923,7 @@ ABI 표면을 작게 유지하고, 실제 필요가 확인된 기능부터 단�
 - ISP 가 앞 짝을 처리하는 동안 온 짝은 변환 전에 버린다. 그래서 처리 지연이 입력 backlog 로 쌓이지 않는다.
 - native 초기화 실패 시 OpenCV `CAP_V4L2` 비동기 경로로 fallback한다. 이 경로도 같은 하드웨어
   동기를 쓰므로 timestamp 로 캡처를 되돌리는 재시도는 하지 않는다.
-- 눈마다 장치 노드가 따로 있다. 한 장치가 두 눈을 한 프레임에 담아 보내는 side-by-side 입력은 없다.
+- 센서마다 장치 노드가 따로 있다. 한 장치가 좌우 영상을 한 프레임에 담아 보내는 side-by-side 입력은 없다.
   image-pair, synthetic 입력은 별도 소스(`CNDCAM_WITH_STEREO_TEST_SOURCES`)다.
 
 ---

@@ -112,7 +112,7 @@ L4T, CNS 드라이버, Nexell SW ISP는 플랫폼과 빌드에 따라 표시된�
 
 ## 2. CND 세션
 
-CND 카메라(CND100, CND110)를 USB로 연결해 쓰는 세션. 카메라 칩이 정류와 depth 계산을 하고, 뷰어는 카메라가 보낸
+CND 카메라(CND100, CND110)를 USB로 연결해 쓰는 세션. 카메라 칩이 정렬과 depth 계산을 하고, 뷰어는 카메라가 보낸
 컬러와 depth를 보여준다.
 
 ### 2.1 장치 선택
@@ -131,11 +131,11 @@ Image Mode, Resolution, Frame Rate를 고르고 Apply를 누르면 적용된다.
 
 | Image Mode | 2D Color | 2D Depth | 3D |
 |---|---|---|---|
-| L'+D | 정류된 왼쪽 영상 | depth | 있음 |
-| L'+R'+D | 정류된 좌우 영상 | depth | 있음 |
-| L+R | 정류 전 좌우 영상 | 없음 | 없음 |
+| L'+D | 정렬된 왼쪽 영상 | depth | 있음 |
+| L'+R'+D | 정렬된 좌우 영상 | depth | 있음 |
+| L+R | 정렬 전 좌우 영상 | 없음 | 없음 |
 
-정류는 렌즈 왜곡을 보정하고 좌우 영상의 같은 점이 같은 행에 오도록 영상을 변환하는 것이다.
+스테레오 정렬(rectification)은 렌즈 왜곡을 보정하고 좌우 영상의 대응점이 같은 행(epipolar line)에 오도록 영상을 변환하는 과정이다.
 
 모드별 해상도와 FPS는 [README](../readme.md#resolution-and-frame-rate) 참고. CND 세션에서는 Preview 탭이 비활성이다.
 
@@ -184,7 +184,7 @@ USB 2.0에 연결하면 창 제목에 USB 2.0 High-Speed (480 Mb/s)가 표시되
 
 ## 3. CNS 세션
 
-CNS 카메라(CNS100, CNS101)를 GMSL로 연결해 쓰는 세션. 카메라는 좌우 영상만 보내고, Jetson에서 ISP, 정류, depth 계산을
+CNS 카메라(CNS100, CNS101)를 GMSL로 연결해 쓰는 세션. 카메라는 좌우 영상만 보내고, Jetson에서 ISP, 정렬, depth 계산을
 한다. 저장한 좌우 영상으로도 depth를 계산할 수 있다.
 
 오른쪽 위의 CNS를 눌러 전환한다. Jetson에 [nv_s5k3lu 드라이버](../resource/driver/tools/BUILD_GUIDE.md)와 Nexell SW ISP 패키지([Quick Guide 4.4](QUICK_GUIDE_KO.md#44-nexell-sw-isp-설치-cns용))가 설치되어 있어야 한다.
@@ -214,7 +214,7 @@ ISP Usage 목록에는 `usage/`와 `/var/lib/nexell_swisp/usage`의 프로파일
   <img src="images/user_guide/cns_isp_usage.png" alt="ISP Usage" width="900">
 </p>
 
-Preview는 좌우 영상을 정류 없이 보여준다. 렌즈 왜곡 보정은 적용된다. Preview 동안에는 정류와 depth 계산을 하지 않는다.
+Preview는 좌우 영상을 정렬 없이 보여준다. 렌즈 왜곡 보정은 적용된다. Preview 동안에는 정렬과 depth 계산을 하지 않는다.
 
 <p align="center">
   <img src="images/user_guide/cns_preview.png" alt="Preview" width="900">
@@ -258,7 +258,7 @@ Sensor Mode 목록은 해상도만 보여준다. 2D, 3D, Calibration 탭에서�
 
 #### NSDNet
 
-NSDNet은 정류된 좌우 영상에서 disparity를 추정하는 딥러닝 스테레오 매칭 모델이다. Jetson GPU에서 TensorRT engine으로
+NSDNet은 정렬된 좌우 영상에서 disparity를 추정하는 딥러닝 스테레오 매칭 모델이다. Jetson GPU에서 TensorRT engine으로
 실행한다.
 
 **engine 선택**
@@ -291,7 +291,7 @@ depth engine은 NSDNet 결과에 필터를 적용하지 않는다. 흔들림을 
 
 #### SGBM
 
-SGBM(Semi-Global Block Matching)은 정류된 좌우 영상에서 블록 단위로 대응점을 찾아 disparity를 계산하는 알고리즘이다.
+SGBM(Semi-Global Block Matching)은 정렬된 좌우 영상에서 블록 단위로 대응점을 찾아 disparity를 계산하는 알고리즘이다.
 CPU에서 OpenCV로 실행한다.
 
 engine 파일이 필요 없다. 매칭 설정은 Controls 패널에서 정한다. Depth Engine이 SGBM이면 그 아래에 다음 항목이
@@ -414,7 +414,7 @@ preset을 적용하지 않고 코드의 default 값으로 동작한다.
 |---|---|
 | Left Image, Right Image | 좌우 영상<br>Browse로 고른다(png, jpg, bmp, tif) |
 | Calibration File | 그 영상을 찍은 카메라의 캘리브레이션 YAML<br>필수 |
-| Input Stage | Before Rectify(기본): Preview에서 PNG로 저장한 영상<br>정류 후 depth 계산<br>After Rectify: 정류된 영상<br>바로 depth 계산 |
+| Input Stage | Before Rectify(기본): Preview에서 PNG로 저장한 영상<br>정렬 후 depth 계산<br>After Rectify: 정렬된 영상<br>바로 depth 계산 |
 
 - 영상 크기는 캘리브레이션의 입력 크기와 같아야 한다. 자동 리사이즈는 없다.
 - After Rectify는 입력과 출력 크기가 같은 캘리브레이션 모드만 사용할 수 있다.
@@ -422,7 +422,7 @@ preset을 적용하지 않고 코드의 default 값으로 동작한다.
 
 ### 3.8 Calibration 탭
 
-Calibration 탭을 누르면 정류된 좌우 영상과 캘리브레이션 상태를 보여준다.
+Calibration 탭을 누르면 정렬된 좌우 영상과 캘리브레이션 상태를 보여준다.
 
 <p align="center">
   <img src="images/user_guide/cns_calibration.png" alt="Calibration 탭" width="900">
@@ -431,7 +431,7 @@ Calibration 탭을 누르면 정류된 좌우 영상과 캘리브레이션 상�
 | 항목 | 내용 |
 |---|---|
 | 1. Lines | 카메라 틀어짐을 확인하는 가로선<br>좌우 영상의 같은 점이 같은 선 위에 있어야 함<br>8, 16, 32 rows로 간격 선택<br>마우스 위치는 노란 선과 행 번호로 표시 |
-| 2. Calibration | 지금 사용 중인 캘리브레이션<br>모듈 시리얼과 캘리브레이션 날짜로 어느 캘리브레이션인지 확인<br>센서에서 읽는 영역, 정류 후 영상 크기, 초점거리(px), baseline(mm)도 표시 |
+| 2. Calibration | 지금 사용 중인 캘리브레이션<br>모듈 시리얼과 캘리브레이션 날짜로 어느 캘리브레이션인지 확인<br>센서에서 읽는 영역, 정렬 후 영상 크기, 초점거리(px), baseline(mm)도 표시 |
 | 3. Row error | 좌우 영상에서 같은 점의 높이 차이(px)<br>0에 가까울수록 틀어짐이 적음<br>median(중간값), p95(상위 5% 경계), rms로 표시 |
 | 4. QC rows | Row error를 출하 검사 기준(median 0.27, p95 0.75, 가장자리 p95 0.9 px)과 비교한 참고 판정<br>기준 안이면 PASS, 넘으면 FAIL |
 | 5. Recalibrate [R] | 보정값을 구해 적용<br>Row error가 줄어들 때만 유지 |
@@ -467,7 +467,7 @@ Recalibrate를 누르면 장면에서 좌우 대응점을 모아 보정값을 �
 
 **2. Store**
 
-보정은 바로 정류와 depth 계산에 적용된다. 저장하지 않으면 스트림을 닫을 때 사라진다.
+보정은 바로 정렬과 depth 계산에 적용된다. 저장하지 않으면 스트림을 닫을 때 사라진다.
 
 <table>
   <tr><th>항목</th><th>선택</th><th>내용</th></tr>
@@ -495,8 +495,8 @@ Save Frame을 누르면 옆의 숫자만큼 연속된 프레임을 이미지 파
 
 | 탭 | Save Frame Eye | 저장하는 이미지 |
 |---|---|---|
-| Preview | L, R, L+R | 정류하지 않은 좌우 이미지 |
-| 2D | L' 또는 R' | 정류 기준 영상<br>목록에 하나만 나옴 |
+| Preview | L, R, L+R | 정렬하지 않은 좌우 이미지 |
+| 2D | L' 또는 R' | 정렬 기준 영상<br>목록에 하나만 나옴 |
 
 Source가 Device이면 Preview 탭에서 Save Format으로 PNG와 RAW 중 하나를 고른다. RAW는 ISP를 거치기 전의 센서 원본(Bayer) 데이터다. PNG로 저장한
 좌우 이미지는 [3.7](#37-image-pair)의 Image Pair 입력으로 사용할 수 있다.

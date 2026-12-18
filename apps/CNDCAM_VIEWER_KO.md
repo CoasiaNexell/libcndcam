@@ -90,7 +90,7 @@ Controls 패널에서 바꾼다. 모르는 인자를 주면 `Unknown option` 을
 - **세션 버튼 (오른쪽 위):** `CNS`, `CND`. 스트리밍 중에 다른 세션을 누르면 확인을 묻는다. 세션을
   바꾸면 지금 세션을 완전히 닫고(카메라, 작업 스레드, 저장 중인 묶음까지) 다른 세션을 처음 상태로 연다.
   CNS 를 빼고 빌드하면(Windows 기본) `CNS` 버튼은 비활성으로 남는다.
-- **탭:** Preview(보정 전 좌우 쌍), 2D(컬러와 depth), 3D(점 구름), Calibration(CNS 세션에서 정류가 돌 때만).
+- **탭:** Preview(보정 전 좌우 쌍), 2D(컬러와 depth), 3D(포인트 클라우드), Calibration(CNS 세션에서 정렬이 돌 때만).
   보여 줄 것이 없는 탭은 비활성이다.
 - **Controls:** 위에서부터 소스와 장치 고르기, Apply, Capture(저장), HW Controls(노출·게인 등),
   후처리. 재캘리브레이션이 레지스터를 쓰는 동안에는 패널·탭·세션 버튼이 잠긴다.
@@ -109,13 +109,13 @@ Controls 패널에서 바꾼다. 모르는 인자를 주면 `Unknown option` 을
 |---|---|---|
 | Devices | 고르기만, Apply 에서 연다 | 항상 |
 | Image Mode / Resolution / Frame Rate | Apply | 장치가 그 모드를 열거할 때만 |
-| HW Controls > Sensor Options | 즉시 | 장치가 답하는 항목만 |
+| HW Controls > Sensor Options | 즉시 | 장치가 지원하는 항목만 |
 
 ### 3.2 Image Mode
 
 | 모드 | 받는 것 | 보이는 곳 |
 |---|---|---|
-| `L'+D` | rectify 된 왼쪽 눈 + depth | 2D, 3D |
+| `L'+D` | 정렬된 좌측 영상 + depth | 2D, 3D |
 | `L'+R'+D` | rectify 된 쌍(한 핀) + depth(다른 핀) | 2D, 3D |
 | `L+R` | rectify 전 쌍만, depth 없음 | 2D |
 
@@ -124,8 +124,8 @@ Controls 패널에서 바꾼다. 모르는 인자를 주면 `Unknown option` 을
 - **모드 목록은 장치에서 만든다.** 장치가 열거한 모드를 플래그(depth 유무, rectify 여부, 쌍 여부)로 분류한
   결과다. 화면에 다른 것이 나오지 않는 depth-only, 교대(interleaved), disparity 로 오는 D11 변형은 목록에
   넣지 않는다. 모두 `ICaptureModeControl` 로는 접근할 수 있다.
-- **`L+R` 과 나머지 사이를 옮기는 것은 다시 열기다.** 칩은 depth 카메라와 스테레오 원본 소스 두 얼굴을
-  갖는데 동시에 하나만 열 수 있다. `L+R` 에서도 HW Controls 는 다른 모드와 같고,
+- **`L+R` 과 나머지 사이를 옮기는 것은 다시 열기다.** 칩은 depth 카메라와 스테레오 원본 소스 두 가지 인터페이스를
+  제공하는데 동시에 하나만 열 수 있다. `L+R` 에서도 HW Controls 는 다른 모드와 같고,
   Power Line 만 빠진다.
 - **링크 속도가 목록을 바꾼다.** USB 2.0 에서는 `L'+D` 만 나온다(해상도와 fps 는 [README](../readme.md) 의
   표). 쌍 모드는 USB 2.0 대역폭을 넘어 프레임이 오지 않거나 타임아웃이 난다. 판정은 제품이 아니라 협상된
@@ -274,7 +274,7 @@ Apply 때 파이프라인을 다시 만들면서 반영된다. NSDNet 은 NSDNet
   `depth.model_input`은 읽지만 적용하지 않는다. `depth.model_fit`으로 letterbox/stretch를 선택한다.
 - depth 엔진은 후처리 필터를 걸지 않는다. 필터는 Controls 의 Depth > Post-Processing(6.2)이다. WLS 는 SGBM 전용
   매처 옵션으로 남아 있다(아래 SGBM 설정).
-- NSDNet 의 3D 점 구름은 Z16 대신 float disparity 와 baseline 으로 만든다. mm 양자화 계단이 없다.
+- NSDNet 의 3D 포인트 클라우드는 Z16 대신 float disparity 와 baseline 으로 만든다. mm 단위 양자화 계단 현상이 없다.
 
 SGBM 설정: Depth Engine 이 SGBM 이면 그 아래에 다음 항목이 나오고 Apply 때 적용된다. 매 Apply 는 내장 기본값에서
 다시 시작하므로 NSDNet 으로 바꾸면 SGBM 값은 남지 않는다. 기본값은 굵게 표시했다.
@@ -312,8 +312,8 @@ SGBM 설정: Depth Engine 이 SGBM 이면 그 아래에 다음 항목이 나오�
 
 ### 4.7 Preview 의 L/R
 
-Preview 의 좌우 영상은 렌즈 왜곡을 보정한(LDC) 상태다. 정류는 하지 않으므로 각 카메라의 방향은 그대로이고
-직선이 곧게 보인다. Preview 동안은 정류와 depth 가 돌지 않는다.
+Preview 의 좌우 영상은 렌즈 왜곡을 보정한(LDC) 상태다. 정렬은 하지 않으므로 각 카메라의 방향은 그대로이고
+직선이 곧게 보인다. Preview 동안은 정렬과 depth 가 돌지 않는다.
 
 - 프레임 크기가 캘리브레이션 창과 달라도, 같은 센서 프레임의 가운데 crop 이면 주점을 옮겨 보정한다. 비닝하지
   않은 4000x3000 처럼 배율이 다르면 보정하지 않고 그 이유를 한 번 출력한다.
@@ -330,7 +330,7 @@ Preview 의 좌우 영상은 렌즈 왜곡을 보정한(LDC) 상태다. 정류�
 
 ### 4.9 Calibration 탭
 
-소프트웨어 정류가 돌면 켜진다. 정류된 좌우 영상과 행 어긋남(|dy|)을 보고, **Recalibrate [R]** 로 기구 틀어짐을
+소프트웨어 정렬이 돌면 켜진다. 정렬된 좌우 영상과 행 오차(|dy|)을 보고, **Recalibrate [R]** 로 기구적 틀어짐을
 보정하고, **Correction ON/OFF [T]** 로 비교한 뒤, 원하면 모듈 EEPROM(먼저 백업)이나 캘리브레이션 파일 옆에
 저장한다. 저장하지 않은 보정은 스트림을 닫으면 사라진다. 자세한 동작은
 [cndcam_imageviewer README](../src/cndcam_imageviewer/README.md) 의 Calibration View 절.
@@ -460,7 +460,7 @@ usage 파일에서는 `isp_config`와 `awb_calibration`만 읽고, `tuning` 섹�
 | 버튼 | 탭 | 저장하는 것 | 형식 |
 |---|---|---|---|
 | Save Frame | Preview (CNS), 2D (CND) | 컬러. CNS 는 보정 전 원본 L / R / L+R | CNS: PNG 또는 RAW(Bayer). CND: PNG |
-| Save Frame (2D, CNS) | 2D | rectify 된 기준 눈(L' 또는 R') | PNG |
+| Save Frame (2D, CNS) | 2D | 정렬된 기준 영상(L' 또는 R') | PNG |
 | Save Depth | 2D | depth | RAW(Z16) 또는 CSV |
 
 - 버튼 옆의 개수 칸으로 연속 N 장을 저장한다.
@@ -481,7 +481,7 @@ GPU 로 돈다. 파라미터와 기본값은 [imageviewer DESIGN 13.1](../src/cn
 
 - 소스가 stereo baseline 을 알려 주지 않으면(f·B 를 모르면) 필터는 꺼지고 패널에 그렇게 표시된다.
 - 모든 소스(CND, CNS NSDNet·SGBM)에서 2D, 3D 모두 같은 필터가 적용된다. CNS 의 3D 는 여기에 Point Cloud Filters 를 더 쓸 수 있다.
-- NSDNet 엔진에서는 Hole Fill 이 회색으로 비활성되고 2D·3D, CPU·CUDA 모든 경로에서 건너뛴다. NSDNet depth 는 구멍이 없다(정지 차트 측정 fill 1.000). CND·SGBM 은 그대로다.
+- NSDNet 엔진에서는 Hole Fill 이 회색으로 비활성되고 2D·3D, CPU·CUDA 모든 경로에서 건너뛴다. NSDNet depth 에는 결측 영역이 없다(정지 차트 측정 fill 1.000). CND·SGBM 은 그대로다.
 - Temporal Reset 기본값은 모든 카메라에서 2 px 다. 크게 하면 움직이는 물체 뒤에 잔상이 남는다.
 - 3D 정보 줄에 점 수(`points=`)가 표시된다.
 
@@ -495,13 +495,13 @@ GPU 로 돈다. 파라미터와 기본값은 [imageviewer DESIGN 13.1](../src/cn
 | `[Memory Usage]` | 버퍼 | Viewer | Source, Rectify, Depth, Viewer |
 | `[Processor Usage]` | CPU, GPU | 같음 | 같음 |
 
-메모리는 각 부분이 직접 잡은 버퍼이고 프로세스 전체가 아니다(TensorRT 엔진 메모리 제외). 결과 30장 뒤에 한 번
+메모리는 각 모듈이 직접 할당한 버퍼이며 프로세스 전체가 아니다(TensorRT 엔진 메모리 제외). 결과 30장 뒤에 한 번
 계산하고, 다른 카메라를 열면 다시 계산한다.
 
 ### 6.4 3D 보기
 
 3D 이미지 위에서 왼쪽 버튼을 드래그하면 회전하고 오른쪽 버튼을 드래그하면 이동한다. 마우스 휠은
-점군 중심을 기준으로 `0.1×–10×` 범위에서 확대·축소한다. 회전도 점군 중심을 기준으로 한다.
+포인트 클라우드 중심을 기준으로 `0.1×–10×` 범위에서 확대·축소한다. 회전도 포인트 클라우드 중심을 기준으로 한다.
 `Reset`을 누르면 기본 시점과 배율로 돌아간다.
 
 - **Measure**를 켜고 왼쪽 버튼으로 두 점을 선택하면 두 점 사이의 3D 거리를 표시한다. 오른쪽
@@ -509,7 +509,7 @@ GPU 로 돈다. 파라미터와 기본값은 [imageviewer DESIGN 13.1](../src/cn
 - 색상 메뉴의 **Color**는 영상의 색상을 사용하고, **Depth**는 거리에 따라 색상을 입힌다.
 
 NSDNet의 Z16 depth를 Post-Processing (3D)을 거친 뒤 3D로 역투영한다. **Controls → Point Cloud Filters**에서
-이상점 제거와 복셀 다운샘플링을 조절할 수 있다. 이상점 제거가 먼저 적용된다.
+이상치(outlier) 제거와 복셀 다운샘플링을 조절할 수 있다. 이상치 제거가 먼저 적용된다.
 
 | 설정 | 기본값 | 동작 |
 | --- | --- | --- |
@@ -569,7 +569,7 @@ ISP 프리셋은 기본 제공하지 않는다. ISP 튜닝은 설치된 모듈 �
 | `CNDCAM_VIEWER_WITH_CNS` | Linux ON, Windows OFF | CNS 세션을 빌드한다. rectify, calcdepth, calibstore 가 필요하다 |
 | `CNDCAM_DEMO_PROFILE` | OFF | CNS 세션이 30 프레임마다 단계별 `[timing]` 을 출력한다 |
 | `CNDCAM_DEMO_PRINT_SETTINGS` | OFF | CNS 세션이 열 때 적용된 모든 설정을 출력한다 |
-| `CNDCAM_VIEWER_CND_RECALIBRATION` | OFF | CND 세션의 Calibration 탭을 보인다(칩이 정류하는 모드). `cndcam_rectify` 가 빌드에 있어야 한다 |
+| `CNDCAM_VIEWER_CND_RECALIBRATION` | OFF | CND 세션의 Calibration 탭을 보인다(칩이 정렬하는 모드). `cndcam_rectify` 가 빌드에 있어야 한다 |
 
 ---
 

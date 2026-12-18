@@ -8,7 +8,7 @@
 
 ## API 호출 및 설정 순서
 
-1. 설정 파일(카메라 입력은 `config_from_cam.json`, 이미지 입력은 `config_from_image.json`)의 `width`, `height`, `sensor_mode`, `calibration`을 설정한다. YAML 경로가 비어 있으면 GMSL 모듈의 보정 EEPROM에서 보정을 읽는다. `selectStereoRectifyParams()`로 해상도와 모드에 맞는 보정을 선택한 뒤 `cndcam_rectify`의 `cndcam::Rectifier`를 `RectifyDevice::Auto`로 생성한다. `after_rectify`에서도 `Rectifier` 초기화와 정류 영상의 내부 파라미터 및 baseline을 얻기 위해 보정 데이터가 필요하다.
+1. 설정 파일(카메라 입력은 `config_from_cam.json`, 이미지 입력은 `config_from_image.json`)의 `width`, `height`, `sensor_mode`, `calibration`을 설정한다. YAML 경로가 비어 있으면 GMSL 모듈의 보정 EEPROM에서 보정을 읽는다. `selectStereoRectifyParams()`로 해상도와 모드에 맞는 보정을 선택한 뒤 `cndcam_rectify`의 `cndcam::Rectifier`를 `RectifyDevice::Auto`로 생성한다. `after_rectify`에서도 `Rectifier` 초기화와 정렬 영상의 내부 파라미터 및 baseline을 얻기 위해 보정 데이터가 필요하다.
 2. `engine`에 현재 Jetson/TensorRT 환경에 맞는 NSDNet engine을 지정한다. `cndcam_calcdepth`의 `cndcam::createCalcDepth("nsdnet")`로 depth backend를 생성한다. `leftRectifiedIntrinsics()`, `rightRectifiedIntrinsics()`, `baseline()`으로 `StereoParams`를 설정하고 `depth->open(params)`를 호출한다. 카메라와 RAW 파일 경로는 `depth->supportsCudaInput()`도 확인한다.
 3. 실시간 입력은 `createStereoRawSource("cns_gmsl")`로 소스를 생성한다. `IStereoHostFrames::setHostFrames(false)`를 호출하고 `defaultOpenParamsFor(module_profile)`에서 시작해(`module_profile`이 비어 있으면 SW ISP와 함께 설치된 모듈) 해상도, `fps`, `capture_sensor_mode`, 좌우 장치 번호를 채운 뒤 `camera->openDevice(capture)`를 호출한다. 실패 시 반환된 `cndcam::Status`에서 원인을 확인할 수 있다. 파일 입력은 `left_image`, `right_image`를 모두 설정하고 `force_to_insert`로 삽입 지점을 선택한다.
 4. 실시간 입력은 매 반복에서 `camera->grabFrame(pair)`로 `StereoFrame`을 받는다. 실시간 입력과 `before_isp`에서는 GPU ISP가 출력한 BGR8 `CudaImageBuffer` 쌍을 `rectifier.rectifyCuda()`에 전달하고, `leftRectCuda()`와 `rightRectCuda()`를 `depth->calcCuda()`에 전달한다. `before_rectify`에서는 호스트 BGR 영상에 `rectifier.rectify()`를 적용하고 호스트 결과인 `leftRect()`와 `rightRect()`를 `depth->calc()`에 전달한다. `after_rectify`에서는 입력 BGR 쌍을 `depth->calc()`에 바로 전달한다. 종료할 때 열린 카메라와 depth backend를 닫는다.
@@ -23,7 +23,7 @@
 
 예제는 `output_mode: "disparity"`일 때만 호스트의 `result.disparity`를 요청한다. 형식은 `DISPARITY_F32`이고 값의 단위는 모델 출력 픽셀이며, 유효 출력 영역만 남긴다. `output_width`와 `output_height`는 반환할 색상 및 Depth 영상 크기를 정한다. Disparity는 유효 영역을 자른 뒤 모델 출력 해상도를 유지한다.
 
-예제는 캡처, 정류, 추론을 각각 호출한다. 화면 표시에는 정류된 GPU 색상 영상을 받는 `StereoPipeline::copyColorToHost()`와 호스트 또는 장치 Depth를 받는 `StereoPipeline::copyDepthToHost()` 정적 함수를 사용한다. 좌우 화면은 추론에 전달된 영상을 표시하므로 반환용 색상 및 Depth의 크기 변경은 여기에 적용되지 않는다.
+예제는 캡처, 정렬, 추론을 각각 호출한다. 화면 표시에는 정렬된 GPU 색상 영상을 받는 `StereoPipeline::copyColorToHost()`와 호스트 또는 장치 Depth를 받는 `StereoPipeline::copyDepthToHost()` 정적 함수를 사용한다. 좌우 화면은 추론에 전달된 영상을 표시하므로 반환용 색상 및 Depth의 크기 변경은 여기에 적용되지 않는다.
 
 ## 기능
 

@@ -9,7 +9,7 @@ cndcam SDK 카메라를 ROS 2 표준 토픽으로 발행하는 ROS 2 패키지�
 | 계열 | 모델 | 연결 | depth 계산 위치 | 노드 |
 | --- | --- | --- | --- | --- |
 | CND | `cnd100`, `cnd110` | USB | 카메라 칩 | `usb_camera_node` |
-| CNS | `cns100`, `cns101` | GMSL (Jetson) | 호스트 (정류 + SGBM 또는 NSDNet) | `gmsl_capture_isp_node` + `stereo_depth_node` |
+| CNS | `cns100`, `cns101` | GMSL (Jetson) | 호스트 (정렬 + SGBM 또는 NSDNet) | `gmsl_capture_isp_node` + `stereo_depth_node` |
 
 ## 요구 사항
 
@@ -78,7 +78,7 @@ ros2 launch cndcam_ros camera.launch.py camera_type:=usb
 # GMSL 카메라 (NSDNet depth)
 ros2 launch cndcam_ros camera.launch.py camera_type:=gmsl model_dir:=<libcndcam>/resource/models
 
-# 두 눈을 직접 지정한 GMSL 카메라
+# 좌우 카메라를 직접 지정한 GMSL 카메라
 ros2 launch cndcam_ros camera.launch.py camera_type:=gmsl model_dir:=<libcndcam>/resource/models \
   left_serial:=101 right_serial:=100
 ```
@@ -105,8 +105,8 @@ ros2 run cndcam_ros stereo_depth_node --help
 | `camera_name` | `camera` | 모든 토픽의 네임스페이스(`/<camera_name>/...`)이자 frame_id 접두사(`<camera_name>_left_optical_frame`, ...) |
 | `model_dir` | `""` | GMSL: NSDNet 엔진 폴더. 기본 백엔드 `nsdnet`에서는 반드시 줘야 한다 |
 | `engine_table` | 설치된 `config/nsdnet_engines.yaml` | GMSL: NSDNet 엔진 표 파일. 표 내용은 이 파일을 본다 |
-| `left_serial`, `right_serial` | `""` | GMSL: 두 눈의 `/dev/video` 번호. 파라미터 절 참조 |
-| `gpu_rectify` | `true` | GMSL: GPU에서 정류하고, 정류된 쌍을 장치 메모리에 둔 채 depth 엔진에 넘긴다 |
+| `left_serial`, `right_serial` | `""` | GMSL: 좌우 카메라의 `/dev/video` 번호. 파라미터 절 참조 |
+| `gpu_rectify` | `true` | GMSL: GPU에서 정렬하고, 정렬된 쌍을 장치 메모리에 둔 채 depth 엔진에 넘긴다 |
 | `use_ipc` | `true` | GMSL: 같은 컨테이너 안 두 노드 사이의 인트라프로세스 통신 |
 | `width`, `height`, `fps` | `""` | 캡처 크기/fps. 비우면 YAML 값을 그대로 쓴다(YAML의 `0` = 장치/모델 기본값) |
 | `params_file` | `""` | common.yaml과 usb.yaml/gmsl.yaml 다음에 적용할 파라미터 YAML. 다시 빌드할 필요 없음 |
@@ -117,21 +117,21 @@ ros2 run cndcam_ros stereo_depth_node --help
 
 | 토픽 | 타입 | USB | GMSL |
 | --- | --- | --- | --- |
-| `left/image_rect` | `sensor_msgs/Image` | `bgr8`, 카메라가 정류 | `bgr8`, `stereo_depth_node`가 정류 |
-| `left/camera_info` | `sensor_msgs/CameraInfo` | 정류 후 모델: `K = P`, `D` 비움, `R = I` | 모듈 캘리브레이션 (아래 참조) |
+| `left/image_rect` | `sensor_msgs/Image` | `bgr8`, 카메라가 정렬 | `bgr8`, `stereo_depth_node`가 정렬 |
+| `left/camera_info` | `sensor_msgs/CameraInfo` | 정렬 후 모델: `K = P`, `D` 비움, `R = I` | 모듈 캘리브레이션 (아래 참조) |
 | `depth/image_rect_raw` | `sensor_msgs/Image` | `16UC1` mm, `left/image_rect`에 정렬 | `16UC1` mm, `left/image_rect`에 정렬 |
-| `depth/camera_info` | `sensor_msgs/CameraInfo` | `left/camera_info`와 같음 | depth 영상의 정류 후 모델 |
+| `depth/camera_info` | `sensor_msgs/CameraInfo` | `left/camera_info`와 같음 | depth 영상의 정렬 후 모델 |
 | `depth/image_color` | `sensor_msgs/Image` | depth를 색으로 표시한 `bgr8` 영상 | 같음 |
-| `left/image_raw`, `right/image_raw` | `sensor_msgs/Image` | — | `bgr8`, ISP 후, 정류 전 |
-| `right/camera_info` | `sensor_msgs/CameraInfo` | — | 오른쪽 눈 캘리브레이션 |
+| `left/image_raw`, `right/image_raw` | `sensor_msgs/Image` | — | `bgr8`, ISP 후, 정렬 전 |
+| `right/camera_info` | `sensor_msgs/CameraInfo` | — | 오른쪽 카메라 캘리브레이션 |
 
 - **frame_id.** `left/*`, `depth/*`는 `<camera_name>_left_optical_frame`, `right/*`(GMSL)는 `<camera_name>_right_optical_frame`이다. TF는 발행하지 않는다. 로봇 장착은 사용자 URDF에서 이 frame까지 정의한다.
 - **Depth.** 계산된 값을 그대로 발행하고(후처리 필터를 걸지 않는다. 필요하면 구독 측에서 SDK의 `cndcam_depthfilter`를 쓴다), 측정 실패만 `0`(값 없음, REP-118)이다. 단위는 밀리미터다. 다른 depth 스케일을 보고하는 카메라는 경고를 남긴다.
 - **`depth/image_color`.** JET 컬러맵을 적용한다. 색 범위는 캘리브레이션 baseline에 따라 고정이다(40 mm 미만 0.07–0.94 m, 그 외 0.19–2.83 m). 가까우면 파랑, 멀면 빨강, 값 없음은 검정이다. 보기 전용이며, `publish_depth_color:=false`로 없앨 수 있다.
 - **GMSL `camera_info`.** `stereo_image_proc` 관례를 따른다. 눈마다 메시지 하나가 그 눈의 `image_raw`와 `image_rect`를 함께 설명한다.
-  - `width`, `height`, `K`, `D`는 정류 전 영상의 값이다.
-  - `R`은 정류 회전이고, `P`는 정류 후 투영이다.
-  - 오른쪽 눈의 `P[3]`은 `-fx' * baseline`이다.
+  - `width`, `height`, `K`, `D`는 정렬 전 영상의 값이다.
+  - `R`은 정렬 회전이고, `P`는 정렬 후 투영이다.
+  - 오른쪽 카메라의 `P[3]`은 `-fx' * baseline`이다.
   - 한 프레임의 네 메시지는 같은 `header.stamp`를 쓴다.
 - **구독자가 없는 토픽**은 비용이 거의 없다. 필요한 것만 구독하면 된다.
 
@@ -168,11 +168,11 @@ ros2 run cndcam_ros stereo_depth_node --help
 | 이름 | 타입 | 기본값 | 설명 |
 | --- | --- | --- | --- |
 | `depth_backend` | string | `"sgbm"` (`gmsl.yaml`: `"nsdnet"`) | `"sgbm"` 또는 `"nsdnet"` |
-| `model_dir` | string | `""` | NSDNet 엔진 폴더. 엔진은 baseline과 정류 출력 크기로 고른다 |
+| `model_dir` | string | `""` | NSDNet 엔진 폴더. 엔진은 baseline과 정렬 출력 크기로 고른다 |
 | `engine_table` | string | 설치된 `config/nsdnet_engines.yaml` | 자동 선택에 쓰는 엔진 표(baseline 그룹, 허용 범위, 크기별 엔진 파일). `model_path`를 주면 읽지 않는다 |
 | `model_path` | string | `""` | NSDNet 엔진 파일. `model_dir`보다 우선한다 |
 | `min_disparity`, `num_disparities` | int | `0`, `128` | SGBM 탐색 범위 |
-| `gpu_rectify` | bool | `true` | CUDA를 지원하는 SDK에서 NSDNet 백엔드일 때 적용된다. 그렇지 않으면 CPU에서 정류한다. 어느 쪽인지는 시작 로그(`rectify: GPU ...` / `rectify: CPU`)에 나온다 |
+| `gpu_rectify` | bool | `true` | CUDA를 지원하는 SDK에서 NSDNet 백엔드일 때 적용된다. 그렇지 않으면 CPU에서 정렬한다. 어느 쪽인지는 시작 로그(`rectify: GPU ...` / `rectify: CPU`)에 나온다 |
 
 ## 미들웨어와 원격 수신
 

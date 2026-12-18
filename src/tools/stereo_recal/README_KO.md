@@ -2,7 +2,7 @@
 
 [English](README.md) | 한국어
 
-미리 저장한 정류 전 좌우 영상 쌍으로 스테레오 캘리브레이션이 얼마나 틀어졌는지 재고, 원하면 보정을 넣은 캘리브레이션
+미리 저장한 정렬 전 좌우 영상 쌍으로 스테레오 캘리브레이션이 얼마나 틀어졌는지 재고, 원하면 보정을 넣은 캘리브레이션
 파일을 쓴다. cndcam-viewer Calibration 탭과 같은 추정기(`cndcam::Recalibrator`,
 [CALIBRATION_FORMAT.md 10절](../../../doc/CALIBRATION_FORMAT.md#10-recalibration-correction-format_version-2))를 카메라 없이
 파일에 대해 돌린다.
@@ -22,10 +22,10 @@ cndcam_stereo_recal --calib <yaml> --pairs <dir> [--max N] [--sensor-mode M]
 | 옵션 | 설명 |
 | --- | --- |
 | `--calib <yaml>` | **필수.** 확인할 스테레오 캘리브레이션 파일 |
-| `--pairs <dir>` | **필수.** `left_<이름>.png`, `right_<이름>.png`로 저장한 정류 전 영상 쌍이 있는 폴더 |
+| `--pairs <dir>` | **필수.** `left_<이름>.png`, `right_<이름>.png`로 저장한 정렬 전 영상 쌍이 있는 폴더 |
 | `--max N` | 사용할 쌍의 수. 폴더 전체에서 고르게 뽑는다. 기본값 `20` |
 | `--sensor-mode M` | 사용할 캘리브레이션 모드. 기본값: 읽기 크기가 영상 크기와 같은 모드 |
-| `--out-size WxH` | 영상 크기를 읽는 모드가 둘 이상일 때 정류 출력 크기. 기본값: 영상 크기 |
+| `--out-size WxH` | 영상 크기를 읽는 모드가 둘 이상일 때 정렬 출력 크기. 기본값: 영상 크기 |
 | `--store block` | 보정을 `correction` 블록(format_version 2)으로 쓴다. solve는 그대로 둔다 |
 | `--store fold` | 보정을 `solve.R2`에 곱해 넣는다(format_version 1). 캘리브레이션을 덮어쓴다 |
 | `--out <yaml>` | `--store`의 출력 파일. `--store`와 함께 반드시 준다 |

@@ -7,7 +7,7 @@
 ## 1. 범위
 
 - SDK 카메라를 열고, 프레임을 ROS 2 메시지(영상, depth, `camera_info`)로 발행한다.
-- GMSL 카메라에서는 캡처, 정류, depth 계산을 SDK 모듈로 이어 하나의 파이프라인을 만든다.
+- GMSL 카메라에서는 캡처, 정렬, depth 계산을 SDK 모듈로 이어 하나의 파이프라인을 만든다.
 - 모듈 자체 캘리브레이션을 `camera_info`의 유일한 출처로 쓴다.
 
 이 패키지는 SDK의 공개 API만 쓰는 독립 ROS 2 패키지다. `/usr/local`에 설치된 SDK를 링크하고, SDK 빌드에는 들어가지 않는다. SDK 각 모듈의 역할은 아래 문서에 있다.
@@ -15,7 +15,7 @@
 | 역할 | SDK 모듈 | 문서 |
 | --- | --- | --- |
 | 카메라 열기, 캡처, ISP | `cndcam_depthcam` | [DESIGN](../src/cndcam_depthcam/DESIGN.md) |
-| 정류 | `cndcam_rectify` | [DESIGN](../src/cndcam_rectify/DESIGN.md) |
+| 정렬 | `cndcam_rectify` | [DESIGN](../src/cndcam_rectify/DESIGN.md) |
 | depth 계산(SGBM, NSDNet) | `cndcam_calcdepth` | [DESIGN](../src/cndcam_calcdepth/DESIGN.md) |
 | 모듈 캘리브레이션 읽기 | `cndcam_calibstore` | [README](../src/cndcam_calibstore/README.md) |
 
@@ -30,14 +30,14 @@ flowchart TB
         UCN --> UOUT["컬러, depth, camera_info"]
     end
     subgraph GMSL["GMSL (CNS): 한 프로세스(컨테이너)에 노드 2개"]
-        CNS[("CNS100 / CNS101<br/>호스트가 ISP·정류·depth")] --> N1["gmsl_capture_isp_node<br/>캡처 + ISP"]
+        CNS[("CNS100 / CNS101<br/>호스트가 ISP·정렬·depth")] --> N1["gmsl_capture_isp_node<br/>캡처 + ISP"]
         N1 --> N1OUT["좌/우 원본 영상, camera_info"]
-        N1OUT --> N2["stereo_depth_node<br/>정류 + depth"]
-        N2 --> N2OUT["정류 영상, depth, depth camera_info"]
+        N1OUT --> N2["stereo_depth_node<br/>정렬 + depth"]
+        N2 --> N2OUT["정렬 영상, depth, depth camera_info"]
     end
 ```
 
-- **USB**: 카메라가 정류와 depth 계산을 끝낸 결과를 준다. 노드 하나가 받아서 발행한다.
+- **USB**: 카메라가 정렬과 depth 계산을 끝낸 결과를 준다. 노드 하나가 받아서 발행한다.
 - **GMSL**: 두 노드로 나눈다. SDK가 원본 캡처와 depth 계산을 다른 모듈로 나눠 두었고, 그 경계를 그대로 노드 경계로 썼다.
   - 캡처 노드는 카메라를 소유하고 캘리브레이션을 읽는다. 원본 좌/우 영상과 `camera_info`를 낸다.
   - depth 노드는 하드웨어에 접근하지 않는다. 영상과 캘리브레이션을 모두 캡처 노드의 토픽에서 받는다. 그래서 캡처 노드 대신 다른 소스를 붙이거나, depth 노드 없이 원본 영상만 쓰는 구성도 가능하다.
@@ -57,8 +57,8 @@ flowchart TB
 
 1. 캡처 노드가 좌/우 프레임을 받아, 같은 타임스탬프로 원본 영상 두 장과 `camera_info` 두 개를 발행한다.
 2. depth 노드가 같은 타임스탬프의 좌/우를 묶는다.
-3. 묶은 쌍을 정류하고 정류 영상을 발행한다.
-4. 정류된 쌍으로 depth를 계산한다.
+3. 묶은 쌍을 정렬하고 정렬 영상을 발행한다.
+4. 정렬된 쌍으로 depth를 계산한다.
 5. 계산된 depth를 그대로(측정 실패만 0) depth, 확인용 컬러 depth, depth `camera_info`로 발행한다.
 
 센서 모드(해상도)는 SDK가 요청한 width/height/fps로 고른다. 캡처 노드는 실제로 열린 모드를 읽어 그 모드의 캘리브레이션을 찾고, 연 모드를 시작 로그에 남긴다. 그래서 같은 크기를 내는 모드가 둘이어도 캘리브레이션이 섞이지 않는다.
@@ -66,12 +66,12 @@ flowchart TB
 **공통**
 
 - **구독자가 없는 토픽.** 메시지를 만들지 않는다. USB는 구독자가 하나도 없으면 프레임 수신 자체를 건너뛴다. GMSL 캡처는 SDK가 open 때부터 계속 돌리므로, 그때도 메시지 작업만 생략된다.
-- **카메라 모델 일치.** 정류 영상, depth, `left/camera_info`의 정류 후 투영은 같은 캘리브레이션에서 나온다. 그래서 세 출력이 같은 카메라 모델을 가리킨다.
+- **카메라 모델 일치.** 정렬 영상, depth, `left/camera_info`의 정렬 후 투영은 같은 캘리브레이션에서 나온다. 그래서 세 출력이 같은 카메라 모델을 가리킨다.
 - **확인용 컬러 depth.** cndcam-viewer와 같은 색 규칙으로, 발행되는 depth에서 만든다. 그래서 depth 토픽과 값·헤더가 항상 같다. 색 범위는 설정하지 않고 캘리브레이션 baseline으로 정한다(20 mm 계열 근거리, 60 mm 계열 원거리). 모델 이름이 아니라 측정된 baseline을 기준으로 한다.
 - **캘리브레이션 검사.** GMSL 두 노드가 같은 기준으로 검사한다.
   - **거부**: 캘리브레이션이 없거나 쓸 수 없을 때만. 모듈 EEPROM을 읽지 못하거나 연 모드의 캘리브레이션이 없음, 출처가 모듈 EEPROM이 아님, 영상 크기 0, 유한하지 않은 값, 0 이하의 초점 거리, 지원하지 않는 왜곡 모델이나 계수 개수, 좌우 크기나 왜곡 모델이 다름, baseline 없음(오른쪽 `P[3]`이 음수가 아님).
   - **경고 1회 후 진행**: 이상해 보이기만 하는 값. `R`이 회전 행렬이 아님(행렬식이 1에서 1e-3 넘게 벗어남), 주점이 영상 밖, `K[8]`이나 `P[10]`이 1이 아님, 좌우 초점 거리가 다름, 왼쪽 `P[3]`이 0이 아님, baseline이 0.001–1 m 밖, baseline과 오른쪽 `P[3]`이 1 % 넘게 다름. 로그 줄은 `-- continuing`으로 끝난다.
-  - 거부된 캘리브레이션이면 캡처 노드는 시작하지 않는다. depth 노드는 쓸 수 있는 `camera_info`가 올 때까지 depth와 정류를 끄고 `ERROR`를 간격을 두고 남기며, depth를 발행하지 않는다.
+  - 거부된 캘리브레이션이면 캡처 노드는 시작하지 않는다. depth 노드는 쓸 수 있는 `camera_info`가 올 때까지 depth와 정렬을 끄고 `ERROR`를 간격을 두고 남기며, depth를 발행하지 않는다.
 
 ## 4. 프로세스, 스레드, 메모리 경로
 
@@ -83,9 +83,9 @@ GMSL의 두 노드는 한 컴포넌트 컨테이너(한 프로세스)에 올리�
 
 ### 4.2 GPU 경로
 
-depth 노드 안에서는, 정류된 쌍을 GPU 메모리에 둔 채 depth 엔진에 넘긴다. 이 경로는 SDK가 CUDA 정류를 지원하고 depth 백엔드가 GPU 입력을 받을 때(NSDNet) 쓴다. 그렇지 않으면 CPU에서 정류한다.
+depth 노드 안에서는, 정렬된 쌍을 GPU 메모리에 둔 채 depth 엔진에 넘긴다. 이 경로는 SDK가 CUDA 정렬을 지원하고 depth 백엔드가 GPU 입력을 받을 때(NSDNet) 쓴다. 그렇지 않으면 CPU에서 정렬한다.
 
-호스트로 내려받는 것은 발행할 결과뿐이다. depth는 매 프레임, 정류 영상은 구독자가 있을 때만 내려받는다.
+호스트로 내려받는 것은 발행할 결과뿐이다. depth는 매 프레임, 정렬 영상은 구독자가 있을 때만 내려받는다.
 
 캡처 노드 → depth 노드 구간은 호스트 메모리다. ROS 2 Humble의 표준 메시지로는 GPU 버퍼를 노드 사이에 넘길 수 없기 때문이다. 그래서 depth 노드는 매 프레임 좌/우를 GPU로 올린다.
 
@@ -107,7 +107,7 @@ GMSL 컨테이너는 단일 스레드 컨테이너다. 두 노드의 콜백이 �
 - **NSDNet 엔진 파일.** 사용자가 파일을 직접 지정하거나, 엔진 폴더를 주고 자동으로 고르게 한다.
 - **자동 선택 규칙.** cndcam-viewer와 같다.
   - 캘리브레이션 baseline에 가장 가까운 baseline 그룹. 너무 멀면 해당 없음.
-  - 정류 출력 크기와 정확히 맞는 엔진.
+  - 정렬 출력 크기와 정확히 맞는 엔진.
   - 맞는 엔진이 없거나 파일이 없으면 depth를 끄고 `ERROR`를 남긴다. 가까운 크기로 대체하지 않는다.
 - **엔진 표.** baseline 그룹, 그룹 허용 범위, 크기별 엔진 파일은 패키지 설정 파일(`config/nsdnet_engines.yaml`)에 있고, 다른 파일로 바꿀 수 있다. SDK 설치본에는 viewer의 설정 파일이 없어서 같은 구조의 파일을 패키지가 따로 갖는다. 엔진을 추가하거나 이름을 바꾸면 viewer와 함께 고친다. 직접 지정한 엔진 파일이 있으면 표를 읽지 않는다.
 - **표 오류.** 표 파일이 없거나 형식이 맞지 않으면 엔진을 찾지 못한 경우와 같이 depth를 끄고 이유를 `ERROR`로 남긴다.

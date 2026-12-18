@@ -1,8 +1,8 @@
 # SGBM 스테레오 백엔드 — 구현 설계
 
 대상 코드: `cndcam_calcdepth/src/backends/sgbm_stereo_backend.{hpp,cpp}`
-역할: **정류된 좌/우 스테레오 이미지 → SW 시차(disparity) → 메트릭 거리(depth)** 를 계산하는 `ICalcDepth` 구현체.
-성격: **정류된 좌우 영상에서 시차와 depth를 계산하는 백엔드. CPU에서 돌고, CUDA 빌드에서는 GPU에서 돈다(§12). NSDNet과 함께 선택 가능.**
+역할: **정렬된 좌/우 스테레오 이미지 → SW 시차(disparity) → 메트릭 거리(depth)** 를 계산하는 `ICalcDepth` 구현체.
+성격: **정렬된 좌우 영상에서 시차와 depth를 계산하는 백엔드. CPU에서 돌고, CUDA 빌드에서는 GPU에서 돈다(§12). NSDNet과 함께 선택 가능.**
 
 > 이 문서는 SGBM 백엔드 **자체의 구현**을 설명한다. 라이브러리 전체 구조와 파이프라인 경계는 [DESIGN.md](DESIGN.md)를 참고한다.
 
@@ -16,7 +16,7 @@
 ICalcDepth (icalc_depth.hpp)
   ├─ open(StereoParams)        : 파라미터로 SGBM/WLS 구성
   ├─ calc(left,right,out)      : 좌/우 ImageBuffer → Frame(color+depth)
-  ├─ intrinsics()              : 좌(정류) 카메라 내부파라미터
+  ├─ intrinsics()              : 좌(정렬) 카메라 내부파라미터
   ├─ setFilterParams(StereoParams) : 런타임 필터 재구성(재오픈 없이). 기본 no-op, SGBM 이 오버라이드 (§10)
   └─ close() / isOpen()
 ```
@@ -36,21 +36,21 @@ flowchart TB
         ICD -.->|구현| EXT
     end
     WK -->|"createCalcDepth('sgbm')"| ICD
-    LR["좌/우 정류 이미지<br/>ImageBuffer"] --> SGBM
+    LR["좌/우 정렬 이미지<br/>ImageBuffer"] --> SGBM
     SGBM --> FR["Frame<br/>color BGR8 + depth Z16<br/>+ intrinsics"]
 ```
 
 ## 2. 입출력 계약
 
-**입력** — `calc(left, right, ...)`: 정류된 좌/우 `ImageBuffer`.
+**입력** — `calc(left, right, ...)`: 정렬된 좌/우 `ImageBuffer`.
 - 지원 포맷: `BGR8` / `RGB8` / `GRAY8` (내부에서 그레이로 변환해 매칭).
-- **전제: 좌/우는 이미 rectified**(왜곡 제거 + 에피폴라 수평 정렬). 런타임 정류는 상류 `cndcam_rectify`가 담당한다. 이 전제가 깨지면(수직 미정렬) 매칭이 전면 실패한다.
+- **전제: 좌/우는 이미 rectified**(왜곡 제거 + 에피폴라 수평 정렬). 런타임 정렬은 상류 `cndcam_rectify`가 담당한다. 이 전제가 깨지면(수직 미정렬) 매칭이 전면 실패한다.
 
 **출력** — `Frame out`:
 - `color` : 좌 이미지(BGR8). 좌 입력이 비면 검은 프레임.
 - `depth` : `Z16`(CV_16UC1), 1 unit = 1mm(`depth_scale=0.001`). 무효 픽셀 = 0.
 - `confidence` : `GRAY8`(CV_8UC1), 0=무효/최저 · 255=최대. depth 와 픽셀 정렬(동일 업스케일·크롭). WLS 사용 시 `getConfidenceMap()`, 아니면 유효 시차 마스크.
-- `intrinsics` : 좌(정류) 카메라 기준, `distortion_model=None`(정류 입력이므로 왜곡 0).
+- `intrinsics` : 좌(정렬) 카메라 기준, `distortion_model=None`(정렬 입력이므로 왜곡 0).
 - `timestamp_ns`(steady_clock), `seq`(증가 카운터).
 
 ## 3. 클래스 구조 (`sgbm_stereo_backend.hpp`)
@@ -58,9 +58,9 @@ flowchart TB
 ```cpp
 bool       is_open_;
 int        width_, height_;      // open 시 기본 해상도(실제는 입력 크기 사용)
-double     baseline_m_;          // 정류 baseline [m]
+double     baseline_m_;          // 정렬 baseline [m]
 double     downscale_;           // 연산 다운스케일 (0,1]
-Intrinsics intr_;                // 좌(정류) 내부파라미터
+Intrinsics intr_;                // 좌(정렬) 내부파라미터
 cv::Ptr<cv::StereoSGBM> sgbm_;   // 좌 기준 매처
 int        nd_, min_disp_;       // 크롭 폭 계산용
 bool       crop_;                // 좌측 시차 무효 띠 크롭
@@ -77,7 +77,7 @@ uint64_t   seq_;
 ## 4. `open()` — 구성
 
 1. `baseline_m_`, `downscale_`((0,1]로 클램프) 저장.
-2. **`intr_ = left_intrinsics`**. `fx==0`이면 경고 후 추정값(`fx≈width*0.8`) 사용 → **메트릭 depth 부정확**. 정확한 값은 정류 fx(캘리브 P1[0][0])를 넘겨야 함.
+2. **`intr_ = left_intrinsics`**. `fx==0`이면 경고 후 추정값(`fx≈width*0.8`) 사용 → **메트릭 depth 부정확**. 정확한 값은 정렬 fx(캘리브 P1[0][0])를 넘겨야 함.
 3. `depth_scale=0.001`, `distortion_model=None` 고정.
 4. **SGBM 생성**: `num_disparities`는 16의 배수로 보정, `block_size`는 홀수 보정. `P1=8·bs²`, `P2=32·bs²`(1채널 그레이 표준). 모드 `MODE_SGBM_3WAY`(속도/품질 균형). 나머지(`disp12MaxDiff`, `preFilterCap`, `uniquenessRatio`, `speckle*`)는 파라미터로 주입.
 5. **disparity 필터 선택**: `disp_filter`("none"|"wls"). WLS 매처(`createDisparityWLSFilter`+`createRightMatcher`)는 **항상 미리 생성**(런타임에 `disp_filter:=wls` 전환 가능하도록, §10) — 실제 사용은 `disp_filter_` 가 게이트하므로 미사용 시 비용 없음. `conf_threshold>0`(WLS)면 신뢰도 마스킹.
@@ -126,8 +126,8 @@ Z = (fx·s)·baseline / (d·s) = fx·baseline / d   (불변)
 
 | 파라미터 | 기본 | 영향 |
 |---|---|---|
-| `baseline_m` | 0.06 | 거리 스케일. 정류 baseline 실측값 필수 |
-| `left_intrinsics.fx` | 0(추정) | 거리 스케일. 정류 fx(P1[0][0]) 필수 |
+| `baseline_m` | 0.06 | 거리 스케일. 정렬 baseline 실측값 필수 |
+| `left_intrinsics.fx` | 0(추정) | 거리 스케일. 정렬 fx(P1[0][0]) 필수 |
 | `min_disparity` | 0 | 탐색 시작 시차(원거리 상한) |
 | `num_disparities` | 128 | 탐색 폭(16배수). **Z_min = fx_eff·B/num_disp**. 클수록 근거리↑·비용↑·좌측 무효띠↑ |
 | `block_size` | 5(홀수) | 매칭 창. 클수록 매끈·둔감, 작을수록 디테일·노이즈 |
@@ -149,8 +149,8 @@ Z = (fx·s)·baseline / (d·s) = fx·baseline / d   (불변)
 
 ## 8. 전제 · 제약
 
-- **정류 입력 필수**: 좌/우 수직 정렬(<1px)이 안 되면 매칭이 전면 실패한다.
-- **좌 기준 → 좌측 무효 밴드**: 좌영상 왼쪽 `≈num_disparities`px는 우영상 대응이 없어 무효(검정). 정류 테두리와 함께 남는다.
+- **정렬 입력 필수**: 좌/우 수직 정렬(<1px)이 안 되면 매칭이 전면 실패한다.
+- **좌 기준 → 좌측 무효 밴드**: 좌영상 왼쪽 `≈num_disparities`px는 우영상 대응이 없어 무효(검정). 정렬 테두리와 함께 남는다.
 - **저질감 면 홀**: 텍스처 없는 벽·단색면은 매칭점이 없어 홀. 패시브 스테레오의 물리적 한계(WLS로 완화하나 완전 제거 불가).
 - **비동기 스테레오 주의**: 좌/우 셔터가 안 맞으면(웹캠 등) 움직이는 물체에서 오매칭.
 - **백엔드 선택**: SGBM(CPU, CUDA 빌드는 GPU)과 NSDNet은 같은 `ICalcDepth` 인터페이스와 파이프라인을 사용한다. `external`은 NSDNet의 별칭이다.
@@ -189,7 +189,7 @@ Z = (fx·s)·baseline / (d·s) = fx·baseline / d   (불변)
 | host 쌍 (`calc()`, `StereoPipeline` 에 host 프레임) | GPU 로 올려 계산하고 host `depth`·`color`·`confidence`·`disparity` 로 돌려준다. CPU 경로와 같은 모양이라 host 를 읽는 호출(python, tutorial, ros2 의 host 경로) 은 그대로 동작한다 |
 | device 쌍 (`calcCuda`/`calcCudaWithLease`, 소스가 device 프레임을 주는 `StereoPipeline`) | `Frame::cuda_depth`·`cuda_color`·`cuda_disparity` (host `depth`·`color` 는 비어 있음, 필요하면 `StereoPipeline::copyDepthToHost`) |
 
-`ICalcDepth::deviceOutputForHostInput()` 이 false 라서 `StereoPipeline` 은 host 쌍을 device 로 옮기지 않고 host 로 정류해 `calc()` 를 부른다.
+`ICalcDepth::deviceOutputForHostInput()` 이 false 라서 `StereoPipeline` 은 host 쌍을 device 로 옮기지 않고 host 로 정렬해 `calc()` 를 부른다.
 
 매처는 `cv::cuda::StereoSGM`(census 9×7) 로, CPU 의 `StereoSGBM` 과 다르다.
 

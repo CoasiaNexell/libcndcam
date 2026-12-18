@@ -1,13 +1,13 @@
 # cndcam_rectify
 
-`cndcam_rectify`는 `libcndcam` 안에서 런타임 왜곡 보정과 스테레오 정류(rectification)를 담당하는 라이브러리다.
+`cndcam_rectify`는 `libcndcam` 안에서 런타임 왜곡 보정과 스테레오 정렬(rectification)를 담당하는 라이브러리다.
 
 이 라이브러리가 맡는 일은 다음과 같다.
 
 - 캘리브레이션 파일([CALIBRATION_FORMAT](../../doc/CALIBRATION_FORMAT.md))을 읽고 쓰고 검증하며, 그중 한 모드를
-  런타임 정류 파라미터(`StereoRectifyParams`)로 펼친다.
-- 입력 영상을 왜곡 보정하거나, 좌/우 스테레오 영상을 정류된 쌍으로 변환한다(CPU, CUDA).
-- 캘리브레이션 뒤 틀어진 오른쪽 눈의 정렬을 보통 장면에서 재고 보정값(`RectifyCorrection`)으로 바로잡는다
+  런타임 정렬 파라미터(`StereoRectifyParams`)로 펼친다.
+- 입력 영상을 왜곡 보정하거나, 좌/우 스테레오 영상을 정렬된 쌍으로 변환한다(CPU, CUDA).
+- 캘리브레이션 뒤 틀어진 오른쪽 카메라의 정렬을 보통 장면에서 재고 보정값(`RectifyCorrection`)으로 바로잡는다
   (재캘리브레이션).
 
 반대로 다음 일들은 하지 않는다.
@@ -36,8 +36,8 @@ flowchart LR
 요약하면:
 
 - `cndcam_depthcam`은 좌/우 영상을 가져온다.
-- `cndcam_rectify`는 그 영상을 정류한다.
-- `cndcam_calcdepth`는 정류된 영상을 이용해 depth를 계산한다.
+- `cndcam_rectify`는 그 영상을 정렬한다.
+- `cndcam_calcdepth`는 정렬된 영상을 이용해 depth를 계산한다.
 
 그래서 `cndcam_calcdepth` 쪽 알고리즘은 “입력이 이미 rectified 상태다”라는 전제를 둘 수 있다.
 
@@ -49,7 +49,7 @@ flowchart LR
 | [rectify_params.hpp](include/cndcam/rectify_params.hpp) | 캘리브레이션 파일: `loadStereoCalibrationYaml`, `parseStereoCalibrationYaml`, `saveStereoCalibrationYaml`, `emitStereoCalibrationYaml`, `validateStereoCalibration`. 모드 선택: `CalibrationModeQuery`, `findCalibrationMode`, `expandCalibrationMode`, `selectStereoRectifyParams`, `findCalibrationModeOf`, `describeCalibrationModes` |
 | [rectify_correction.hpp](include/cndcam/rectify_correction.hpp) | 정렬 보정: `applyRectifyCorrection`, `composeRectifyCorrections`, `storeRectifyCorrection`/`clearRectifyCorrection`(파일에 저장), 측정기 `Recalibrator` |
 | [recalibration_session.hpp](include/cndcam/recalibration_session.hpp) | `RecalibrationSession`: 재고, 보정을 적용하고, 다시 재서 나아졌을 때만 남기는 절차. 행 오차 판정 `judgeRowError` |
-| [live_rectification.hpp](include/cndcam/live_rectification.hpp) | `LiveRectification`: 실행 중인 정류(`StereoPipeline`)를 같은 프로세스의 도구(뷰어의 Calibration 보기)가 찾아 쓰는 연결점 |
+| [live_rectification.hpp](include/cndcam/live_rectification.hpp) | `LiveRectification`: 실행 중인 정렬(`StereoPipeline`)를 같은 프로세스의 도구(뷰어의 Calibration 보기)가 찾아 쓰는 연결점 |
 
 캘리브레이션 모델 자체(`StereoCalibration`, `StereoRectifyParams`, `CameraIntrinsics`)는 eSP876 플래시 경로도 쓰므로
 `cndcam_core` 의 `stereo_calibration.hpp` 에 있다.
@@ -58,7 +58,7 @@ flowchart LR
 
 ### 3.1 CameraIntrinsics
 
-`CameraIntrinsics`는 왜곡 보정과 정류에 필요한 런타임 카메라 모델이다.
+`CameraIntrinsics`는 왜곡 보정과 정렬에 필요한 런타임 카메라 모델이다.
 
 포함 필드:
 
@@ -82,7 +82,7 @@ flowchart LR
 
 ### 3.2 StereoRectifyParams
 
-`StereoRectifyParams`는 스테레오 정류에 필요한 사전 계산 결과를 모아 둔 구조체다.
+`StereoRectifyParams`는 스테레오 정렬에 필요한 사전 계산 결과를 모아 둔 구조체다.
 
 포함 필드:
 
@@ -92,7 +92,7 @@ flowchart LR
 - `P1`, `P2`
 - `Q`
 
-이 구조는 보통 스테레오 캘리브레이션 후 얻는 “런타임 적용용 정류 결과 묶음”이라고 보면 된다.
+이 구조는 보통 스테레오 캘리브레이션 후 얻는 “런타임 적용용 정렬 결과 묶음”이라고 보면 된다.
 
 ```mermaid
 flowchart TB
@@ -106,8 +106,8 @@ flowchart TB
 
 런타임에서 `Rectifier`는 주로 다음을 사용한다.
 
-- `R1`, `R2`: 좌/우 정류 회전
-- `P1`, `P2`: 정류 후 투영 모델
+- `R1`, `R2`: 좌/우 정렬 회전
+- `P1`, `P2`: 정렬 후 투영 모델
 - `baseline_m`: 보조 baseline 값
 
 ## 4. 공개 API 설명
@@ -138,7 +138,7 @@ bool selectStereoRectifyParams(const StereoCalibration& cal, const CalibrationMo
   (sensor mode, 읽는 창, 출력 크기. 0/-1 은 아무 값)에 맞는 모드가 정확히 하나일 때만 성공하고, 그 모드를
   `StereoRectifyParams` 로 펼친다. 가장 가까운 모드를 고르지 않는다 — 다른 해상도의 캘리브레이션은 영상은
   그럴듯하고 depth 는 틀리기 때문이다. 실패하면 `why` 에 파일이 가진 모드 목록이 들어간다.
-- 정류 결과의 baseline 은 `StereoRectifyParams::baseline_m` 이 비어 있어도 `Rectifier` 가 `P2(0,3) / fx` 에서
+- 정렬 결과의 baseline 은 `StereoRectifyParams::baseline_m` 이 비어 있어도 `Rectifier` 가 `P2(0,3) / fx` 에서
   복원한다(5장).
 
 ### 4.2 `Undistorter`
@@ -210,8 +210,8 @@ public:
 
 역할:
 
-- 좌/우 원본 영상을 입력받아 정류된 좌/우 영상으로 변환한다.
-- 정류 후 intrinsics와 baseline도 함께 제공한다.
+- 좌/우 원본 영상을 입력받아 정렬된 좌/우 영상으로 변환한다.
+- 정렬 후 intrinsics와 baseline도 함께 제공한다.
 
 동작 흐름:
 
@@ -235,8 +235,8 @@ flowchart TB
 생성자에서 하는 일:
 
 - 좌/우 입력 크기가 같은지 검증
-- `R1`, `R2`, `P1`, `P2`를 기반으로 정류 맵 생성
-- `P1`, `P2`에서 정류 후 intrinsics 추출
+- `R1`, `R2`, `P1`, `P2`를 기반으로 정렬 맵 생성
+- `P1`, `P2`에서 정렬 후 intrinsics 추출
 - `P2`에서 baseline 복원
 
 `rectify()` 호출 시 하는 일:
@@ -300,7 +300,7 @@ flowchart LR
 - 출력은 `cndcam_rectify` 내부 `cv::Mat`에 새로 생성된다.
 - 반환되는 `ImageBuffer`는 그 내부 출력 메모리를 가리키는 뷰다.
 
-즉, 엄밀한 의미에서 출력은 producer의 원본 버퍼를 재사용하는 zero-copy는 아니다. 정류 결과를 위한 별도 출력 버퍼가 내부에 유지된다.
+즉, 엄밀한 의미에서 출력은 producer의 원본 버퍼를 재사용하는 zero-copy는 아니다. 정렬 결과를 위한 별도 출력 버퍼가 내부에 유지된다.
 
 ## 7. 사용 예시
 
@@ -367,7 +367,7 @@ sequenceDiagram
 
 ## 8.1 기준 출력 (플랫폼 간 동일성)
 
-정류 영상은 이 카메라가 도는 모든 플랫폼(x86, Jetson, 라즈베리파이 등 AP)에서 같아야 한다.
+정렬 영상은 이 카메라가 도는 모든 플랫폼(x86, Jetson, 라즈베리파이 등 AP)에서 같아야 한다.
 그래서 "OpenCV 의 어떤 함수를 부르는가" 가 아니라 **출력이 무엇이어야 하는가** 를 정해 둔다.
 
 - **맵은 하나다.** 모든 경로가 `CV_16SC2` 고정소수점 맵(정수 좌표 + 1/32 px 소수부)을 쓴다.
@@ -379,7 +379,7 @@ sequenceDiagram
   같고, 남는 차이는 bilinear 가중치를 float 로 계산하는 것뿐이다. 허용오차는 채널당 1 레벨.
   GPU 용 float 맵을 따로 만들면 샘플 좌표가 달라지므로 쓰지 않는다.
 - **기준 경로를 고를 수 있다.** `Rectifier(params, RectifyDevice::Cpu)` 는 device 가 있는 빌드에서도
-  기준 경로로만 정류한다. 플랫폼과 무관하게 바이트까지 같아야 하는 결과 -- 캘리브레이션 QC 판정
+  기준 경로로만 정렬한다. 플랫폼과 무관하게 바이트까지 같아야 하는 결과 -- 캘리브레이션 QC 판정
   같은 것 -- 에 쓴다. 기본(`Auto`)은 device 가 있으면 device 를 쓴다.
 - **`test_rectify_conformance` 가 이것을 지킨다.** 정수 연산으로 만든 입력과 고정된 파라미터
   (pinhole, fisheye)로 기준 출력을 계산해 골든 해시와 비교하고, `Rectifier` 출력을 기준과
@@ -417,7 +417,7 @@ cndcam_rectify/
 │  ├─ rectify_params.hpp          # 캘리브레이션 파일 읽기·쓰기·검증, 모드 선택
 │  ├─ rectify_correction.hpp      # RectifyCorrection 적용·합성·저장, Recalibrator
 │  ├─ recalibration_session.hpp   # RecalibrationSession, 행 오차 판정
-│  └─ live_rectification.hpp      # LiveRectification (실행 중인 정류의 연결점)
+│  └─ live_rectification.hpp      # LiveRectification (실행 중인 정렬의 연결점)
 ├─ src/
 │  ├─ rectify.cpp
 │  ├─ rectify_params.cpp
@@ -439,11 +439,11 @@ cndcam_rectify/
 - 입력 포맷 지원이 제한적이다.
   - `BGR8`, `RGB8`, `GRAY8`만 지원
 - 입력 해상도는 캘리브레이션 모드의 창과 정확히 같아야 한다.
-- 재캘리브레이션은 오른쪽 눈의 pitch, roll, 수직 배율만 잰다. 수직축 회전(yaw)은 행 방향 이동이라 depth 변화와
+- 재캘리브레이션은 오른쪽 카메라의 pitch, roll, 수직 배율만 잰다. 수직축 회전(yaw)은 행 방향 이동이라 depth 변화와
   구분되지 않아, 알려진 거리의 타깃 없이는 잴 수 없다.
 - 출력은 객체 내부 버퍼를 재사용하므로, 다음 처리 호출 전에 소비하는 편이 안전하다.
 
 
 ## 12. 한 줄 요약
 
-`cndcam_rectify`는 외부에서 계산된 스테레오 캘리브레이션을 읽고 써서 런타임에 적용해, raw stereo 영상을 depth 계산 가능한 rectified 입력으로 바꾸고, 틀어진 정렬을 보정하는 SDK의 정류 계층이다.
+`cndcam_rectify`는 외부에서 계산된 스테레오 캘리브레이션을 읽고 써서 런타임에 적용해, raw stereo 영상을 depth 계산 가능한 rectified 입력으로 바꾸고, 틀어진 정렬을 보정하는 SDK의 정렬 계층이다.

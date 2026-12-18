@@ -23,7 +23,7 @@
 2. [cndcam_depthcam 과의 경계 — 누가 depth 를 계산하는가](#2-cndcam_depthcam-과의-경계)
 3. [전체 구조](#3-전체-구조)
 4. [핵심 인터페이스 ICalcDepth — 왜 calc 인가](#4-핵심-인터페이스-icalcdepth)
-5. [StereoPipeline — 캡처·정류·연산 조합 계층](#5-stereopipeline)
+5. [StereoPipeline — 캡처·정렬·연산 조합 계층](#5-stereopipeline)
 6. [StereoParams — 스테레오 연산 입력](#6-stereoparams)
 7. [Factory 와 external 백엔드](#7-factory-와-external-백엔드)
 8. [외부 알고리즘 드롭인 전략](#8-외부-알고리즘-드롭인-전략)
@@ -135,7 +135,7 @@ public:
     virtual bool open(const StereoParams& params = {}) = 0;
     virtual void close() = 0;
     virtual bool isOpen() const = 0;
-    // 정류된 좌/우 이미지 → Frame. 빈 입력은 실패.
+    // 정렬된 좌/우 이미지 → Frame. 빈 입력은 실패.
     virtual bool calc(const ImageBuffer& left, const ImageBuffer& right, Frame& out) = 0;
     virtual PixelFormat preferredInputFormat() const { return PixelFormat::BGR8; }
     // device 입력
@@ -150,7 +150,7 @@ public:
     virtual Status calcCudaFrame(const CudaImageBuffer& left, const CudaImageBuffer& right, Frame& out);
     // 재오픈 없이 바꿀 수 있는 필터 값. 기본 no-op, SGBM 이 구현한다
     virtual void setFilterParams(const StereoParams& params) {}
-    // 백엔드가 직접 잡은 버퍼. 기본은 빈 목록이며 nsdnet 만 구현한다.
+    // 백엔드가 직접 할당한 버퍼. 기본은 빈 목록이며 nsdnet 만 구현한다.
     virtual std::vector<MemoryItem> memoryUsage() const { return {}; }
 };
 ```
@@ -226,8 +226,8 @@ public:
 
     void setSource(std::shared_ptr<IStereoRawSource> source);
     std::shared_ptr<IStereoRawSource> source() const;
-    void setReferenceView(ReferenceView view);   // depth 기준 눈
-    void setSkipRectification(bool enabled);     // 이미 정류된 입력
+    void setReferenceView(ReferenceView view);   // depth 기준 카메라
+    void setSkipRectification(bool enabled);     // 이미 정렬된 입력
     bool setRectifyCorrection(const RectifyCorrection& correction);   // 재캘리브레이션 보정 (live)
     RectifyCorrection rectifyCorrection() const;
     const StereoRectifyParams& rectifyParams() const;
@@ -235,7 +235,7 @@ public:
     bool grab(Frame& out);
     bool process(const StereoFrame& stereo, Frame& out);
     bool process(const ImageBuffer& left, const ImageBuffer& right, Frame& out);
-    // 두 단계를 따로 부르면 정류와 depth 계산을 다른 스레드에서 돌릴 수 있다
+    // 두 단계를 따로 호출하면 정렬과 depth 계산을 다른 스레드에서 실행할 수 있다
     bool rectifyStage(const StereoFrame& stereo, RectifiedFrame& out);
     bool depthStage(const RectifiedFrame& in, Frame& out);
     bool prefersCudaInput(int width, int height) const;
@@ -260,8 +260,8 @@ flowchart LR
     DEPTH --> FR["Frame"]
 ```
 
-- `grab(Frame&)`: source 에서 직접 `StereoFrame`을 받아 정류 + depth 계산까지 수행
-- `process(const StereoFrame&, Frame&)`: 이미 캡처된 stereo pair 에 대해 정류 + depth 계산 수행
+- `grab(Frame&)`: source 에서 직접 `StereoFrame`을 받아 정렬 + depth 계산까지 수행
+- `process(const StereoFrame&, Frame&)`: 이미 캡처된 stereo pair 에 대해 정렬 + depth 계산 수행
 - `process(const ImageBuffer&, const ImageBuffer&, Frame&)`: 가장 낮은 수준의 좌/우 버퍼 기반 처리
 
 즉, `StereoPipeline` 은 `ICalcDepth` 보다 한 단계 위의 편의 계층이며, stereo source 쪽과
@@ -300,7 +300,7 @@ out.copyCaptureMetaFrom(stereo);
 
 ### 5.4 입력 크기 불일치 시 동작
 
-`StereoPipeline::rectifyStage()` 는 입력 크기가 캘리브레이션 모드의 창(정류기 입력 크기)과 다르면 **그 프레임을 정류하지 않고 거부한다.** 이유는 크기별로 한 번
+`StereoPipeline::rectifyStage()` 는 입력 크기가 캘리브레이션 모드의 창(정렬기 입력 크기)과 다르면 **그 프레임을 정렬하지 않고 거부한다.** 이유는 크기별로 한 번
 경고 로그(`CNDCAM_LOG_WARN`)로 남긴다.
 
 ```mermaid
@@ -375,14 +375,14 @@ struct StereoParams {
 
 - `Frame.depth` : 엔진 결과(SGBM 은 WLS·confidence 마스크 포함)를 Z16 으로 변환한 depth
 - `Frame.disparity` : 엔진의 disparity(DISPARITY_F32, px, 0=무효). SGBM 은 depth 와 같은 격자·출력 px, NSDNet 은 모델 출력 격자
-- `Frame.disparity_baseline_m` : 정류 baseline. `intrinsics.fx` 와 함께 f·B 를 준다
+- `Frame.disparity_baseline_m` : 정렬 baseline. `intrinsics.fx` 와 함께 f·B 를 준다
 
 median/temporal/hole fill 같은 후처리는 호출자가 [cndcam_depthfilter](../cndcam_depthfilter/DESIGN.md)로
 `Frame.depth`(또는 `Frame.disparity`)에 직접 건다.
 
-> 설계 메모: 실제 스테레오 알고리즘은 보통 **rectified(정류) 입력**을 가정한다. rectification/
+> 설계 메모: 실제 스테레오 알고리즘은 보통 **rectified(정렬) 입력**을 가정한다. rectification/
 > 캘리브레이션(좌/우 정렬)은 외부 알고리즘 또는 별도 단계의 책임이며, `StereoParams` 는 그 결과
-> (정류 기준 intrinsics + baseline)를 받는 자리다.
+> (정렬 기준 intrinsics + baseline)를 받는 자리다.
 
 ---
 
@@ -404,7 +404,7 @@ flowchart TB
 
 ### 7.1 SgbmStereoBackend — SGBM 스테레오 백엔드
 
-정류된 좌우 영상에서 시차와 depth를 계산하는 OpenCV SGBM 백엔드. NSDNet과 같은 `ICalcDepth` 계약을 사용한다.
+정렬된 좌우 영상에서 시차와 depth를 계산하는 OpenCV SGBM 백엔드. NSDNet과 같은 `ICalcDepth` 계약을 사용한다.
 `CNDCAM_WITH_CUDA` 와 OpenCV `cudastereo` 가 있는 빌드는 GPU(`cv::cuda::StereoSGM`)에서, 그 밖의 빌드는
 CPU(`cv::StereoSGBM`)에서 매칭한다. 실행 중에 고르지 않으며 `sgbmCudaAvailable()` 과 `Frame::depth_compute` 가 어느 쪽인지
 알려 준다. CUDA 경로의 제약(시차 범위 64/128/256, WLS 없음, P1/P2 는 `sgbm_cuda_p1`/`sgbm_cuda_p2`)은
@@ -412,17 +412,17 @@ CPU(`cv::StereoSGBM`)에서 매칭한다. 실행 중에 고르지 않으며 `sgb
 
 ```mermaid
 flowchart LR
-    LR["정류 좌/우 (image_rect)"] --> G["그레이 변환"]
+    LR["정렬 좌/우 (image_rect)"] --> G["그레이 변환"]
     G --> SGBM["cv::StereoSGBM 또는 cv::cuda::StereoSGM<br/>→ 시차 disparity"]
     SGBM --> Z["Z = fx·baseline / disparity<br/>→ depth(Z16, mm)"]
     L2["좌 이미지"] --> C["color(BGR8)"]
     Z & C --> F["Frame"]
 ```
 
-- **입력 가정**: 좌/우가 이미 **rectified**(왜곡 제거 + 에피폴라 수평 정렬 → 1D 시차탐색 가능). 런타임 정류는 `cndcam_rectify` 담당.
-- **메트릭 depth**: `Z = fx·baseline / disparity`. 따라서 `open()` 에 **캘리브의 정류 fx(`left_intrinsics.fx`) 와 `baseline_m`** 를 넘겨야 정확하다(0 이면 추정값 → 부정확, 경고).
+- **입력 가정**: 좌/우가 이미 **rectified**(왜곡 제거 + 에피폴라 수평 정렬 → 1D 시차탐색 가능). 런타임 정렬은 `cndcam_rectify` 담당.
+- **메트릭 depth**: `Z = fx·baseline / disparity`. 따라서 `open()` 에 **캘리브의 정렬 fx(`left_intrinsics.fx`) 와 `baseline_m`** 를 넘겨야 정확하다(0 이면 추정값 → 부정확, 경고).
 - **튜닝**: `StereoParams` 의 `min_disparity`/`num_disparities`(16 배수)/`block_size`/`downscale`/`disp_filter` 등으로 매처와 후처리를 조정한다.
-- **출력**: `depth`=Z16(mm, `depth_scale=0.001`), `disparity`=DISPARITY_F32(depth 와 같은 격자, 출력 px), `disparity_baseline_m`, `color`=좌 이미지(BGR8), `distortion_model=None`(정류 입력), optional `confidence`=GRAY8.
+- **출력**: `depth`=Z16(mm, `depth_scale=0.001`), `disparity`=DISPARITY_F32(depth 와 같은 격자, 출력 px), `disparity_baseline_m`, `color`=좌 이미지(BGR8), `distortion_model=None`(정렬 입력), optional `confidence`=GRAY8.
 - **confidence 출력**: WLS 사용 시 confidence map을 활용하고, 그렇지 않으면 valid disparity mask 기반으로 0~255 confidence 를 구성한다. 다운스트림 평가/마스킹/후속 필터링에 사용할 수 있다.
 - **성격**: GPU 추론 엔진(TensorRT) 없이 쓸 수 있는 선택지. NSDNet과 같은 `ICalcDepth` 계약으로 공존한다.
 
@@ -472,7 +472,7 @@ flowchart LR
 새 계산 엔진은 `ICalcDepth`를 구현하고 factory에 별도의 이름을 등록한다. 이미 NSDNet을
 가리키는 `external` 별칭을 재사용하면 기존 호출의 의미가 달라지므로 주의한다.
 
-1. 정류 좌우 입력을 처리하고 `Frame`과 intrinsics를 채우는 백엔드 구현.
+1. 정렬 좌우 입력을 처리하고 `Frame`과 intrinsics를 채우는 백엔드 구현.
 2. Z16 값과 `depth_scale`의 단위 계약, CPU/CUDA 입력 지원 여부 명시.
 3. factory 분기와 CMake 소스·의존성 추가.
 4. 호출 애플리케이션에서 생성 실패, Status, 출력 수명과 성능 확인.
@@ -494,7 +494,7 @@ ROS 2 에서는 이 저장소의 `cndcam_ros` 패키지(`ros2/`)가 같은 공�
   끌지 결정할 때 쓰라고 있는 것이다(`IStereoHostFrames`).
 - host 쌍이 비어 있는데 device 경로도 못 탄 프레임은 `process()` 가 false 를 반환하고, 그
   이유를 한 번 로그로 남긴다. 조용한 false 는 카메라가 멈춘 것처럼 보이기 때문이다.
-- 빌드 옵션은 `CNDCAM_WITH_CUDA`(CUDA 정류·SGBM GPU 경로)와 `CNDCAM_WITH_NSDNET`(TensorRT)이다.
+- 빌드 옵션은 `CNDCAM_WITH_CUDA`(CUDA 정렬·SGBM GPU 경로)와 `CNDCAM_WITH_NSDNET`(TensorRT)이다.
 
 
 ---
@@ -531,12 +531,12 @@ cndcam_calcdepth/
 │  ├─ stereo_pipeline.cpp      # StereoPipeline 구현
 │  ├─ frame_internal.hpp       # wrapFrame (cv::Mat→Frame, cndcam_depthcam 과 독립 복제)
 │  └─ backends/
-│     ├─ sgbm_stereo_backend.*     # 정류 좌/우 → SGBM → Z16 depth
+│     ├─ sgbm_stereo_backend.*     # 정렬 좌/우 → SGBM → Z16 depth
 │     ├─ sgbm_cuda.{hpp,cpp,cu}    # SGBM GPU 경로 (cv::cuda::StereoSGM)
 │     ├─ sgbm_cuda_limits.hpp      # GPU 경로의 시차 범위·8/4 경로·다운스케일 크기 규칙
-│     ├─ nsdnet_stereo_backend.*   # 정류 좌/우 → TensorRT NSDNet → Z16 depth
+│     ├─ nsdnet_stereo_backend.*   # 정렬 좌/우 → TensorRT NSDNet → Z16 depth
 │     ├─ nsdnet_cuda.{hpp,cu}      # NSDNet device 경로 커널 (입력 텐서 준비, disparity → depth)
-│     ├─ nsdnet_input_pack.hpp     # 정류 좌우 쌍 → 엔진 입력 텐서(NCHW) 배치
+│     ├─ nsdnet_input_pack.hpp     # 정렬 좌우 쌍 → 엔진 입력 텐서(NCHW) 배치
 │     ├─ nsdnet_input_bin.hpp      # 파일의 FP32 입력 텐서 읽기 (StereoParams::model_input_bin)
 │     ├─ nsdnet_output_geometry.hpp # 결과 해상도(output_width/height)와 intrinsics 계산
 │     ├─ nsdnet_shim/              # TensorRT 래퍼가 쓰는 로그 shim
@@ -551,10 +551,10 @@ cndcam_calcdepth/
 |---|---|
 | **cndcam_depthcam 과 경계** | depth 계산 주체로 분기 — 장치=cndcam_depthcam, 호스트SW=cndcam_calcdepth |
 | **calc(left,right)** | 캡처와 연산을 분리 — 같은 연산을 실HW/데이터셋에 적용 |
-| **StereoPipeline** | stereo source + 정류 + depth 연산을 하나의 `Frame` 출력 경계로 조합 |
-| **StereoParams** | intrinsics + baseline + matcher/filter 정책 (정류 입력 가정) |
+| **StereoPipeline** | stereo source + 정렬 + depth 연산을 하나의 `Frame` 출력 경계로 조합 |
+| **StereoParams** | intrinsics + baseline + matcher/filter 정책 (정렬 입력 가정) |
 | **백엔드 선택** | SGBM 또는 NSDNet을 같은 ICalcDepth 계약으로 사용 |
-| **SGBM 실연산** | 정류 좌/우 영상으로 시차와 메트릭 depth + confidence 계산 |
+| **SGBM 실연산** | 정렬 좌/우 영상으로 시차와 메트릭 depth + confidence 계산 |
 | **Z16-mm 계약** | 어떤 알고리즘이든 출력은 Z16 millimeter 정규화 → 다운스트림 무수정 |
 
 

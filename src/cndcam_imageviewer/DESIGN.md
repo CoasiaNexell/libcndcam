@@ -6,7 +6,7 @@
 >
 > 이 문서는 cndcam_imageviewer 의 **기능·구조·동작 방식**, **공개 API 설계(Pimpl)와 이유**,
 > **GL 백엔드 선택(desktop-GL3/GLES3)과 이유**, **핵심 알고리즘(포인트클라우드 투영·래스터,
-> depth 컬러맵, 점군 중심, lazy raster,
+> depth 컬러맵, 포인트 클라우드 중심, lazy raster,
 > depth 법선 기반 조명)**, **변환 워커 스레드 분리**, 그리고 **Calibration·Validation 보기**를
 > 상세히 설명한다.
 >
@@ -384,11 +384,11 @@ flowchart LR
 - color가 있으면 depth 격자에 맞춰 BGR을 샘플링해 점 색으로 사용한다. 검정색도 유효하다.
 - 반경 6cm 내 이웃 수 필터를 적용하고 voxel 크기가 0보다 크면 voxel별 위치와 색의 평균을 사용한다.
 
-### 8.2 점군 중심과 회전 피벗
+### 8.2 포인트 클라우드 중심과 회전 피벗
 
-USB depth와 GMSL stereo 모두 필터를 통과한 첫 유효 점군의 평균을 회전과 줌의 중심으로 사용한다.
-CPU와 CUDA 경로는 이 중심을 공유하며, 빈 점군은 중심을 설정하지 않는다.
-Reset을 누르면 다음 유효 점군에서 중심을 다시 잡는다.
+USB depth와 GMSL stereo 모두 필터를 통과한 첫 유효 포인트 클라우드의 평균을 회전과 줌의 중심으로 사용한다.
+CPU와 CUDA 경로는 이 중심을 공유하며, 빈 포인트 클라우드는 중심을 설정하지 않는다.
+Reset을 누르면 다음 유효 포인트 클라우드에서 중심을 다시 잡는다.
 
 ### 8.3 소프트웨어 래스터 (rasterCloud)
 
@@ -424,12 +424,12 @@ flowchart LR
 
 ### 9.1 Calibration 보기
 
-같은 프로세스의 `StereoPipeline` 이 소프트웨어로 정류하는 스트림을 재캘리브레이션한다(`src/calibration_view.{hpp,cpp}`).
+같은 프로세스의 `StereoPipeline` 이 소프트웨어로 정렬하는 스트림을 재캘리브레이션한다(`src/calibration_view.{hpp,cpp}`).
 
 - 응용은 아무것도 넘기지 않는다. 파이프라인이 `open()` 때 `cndcam/live_rectification.hpp` 로 자신을 게시하고,
-  뷰어가 `currentLiveRectification()` 으로 찾는다. 칩이 정류하는 CND 는 응용이 카메라의 `IChipRectification` 으로
+  뷰어가 `currentLiveRectification()` 으로 찾는다. 칩이 정렬하는 CND 는 응용이 카메라의 `IChipRectification` 으로
   연결을 직접 게시한다.
-- 정류된 좌우 쌍과 안내선, 행 오차(|dy| median, p95, rms)를 보이고, `RecalibrationSession` 으로 재고 → 보정 적용 →
+- 정렬된 좌우 쌍과 안내선, 행 오차(|dy| median, p95, rms)를 보이고, `RecalibrationSession` 으로 재고 → 보정 적용 →
   다시 재서 행 오차가 줄었을 때만 남긴다. 보정은 켜고 끌 수 있다.
 - 저장은 correction 블록(format 2) 또는 R2 에 접어 넣기(format 1). GMSL 모듈 EEPROM(먼저 백업, 쓴 뒤 다시 읽어 확인)이나
   스트림을 연 캘리브레이션 파일 옆에 쓴다.
@@ -554,7 +554,7 @@ const float fog_t = std::clamp((vz - dz_min) / dz_rng, 0.0f, 1.0f);
 float shade = 1.0f - fog_t * 0.35f;  // 가장 먼 점도 최소 65% 밝기 유지
 ```
 
-#### 점군 필터와 표시
+#### 포인트 클라우드 필터와 표시
 
 Point Cloud Filters에서 `Neighbors within 6 cm`와 `Voxel size (m)`를 조절한다.
 `Surface triangles`는 기본 ON이다. 필터를 통과한 점을 원래 카메라의 2픽셀 샘플 격자에
@@ -570,7 +570,7 @@ Voxel 크기를 크게 하면 격자가 성겨져 표면 연결이 줄어드므�
 `Surface triangles`를 끄면 고정 2×2 픽셀 점 표시로 비교할 수 있다.
 각 프레임은 Z16 depth를 2픽셀 간격으로 역투영하고, 이웃 수 필터를 적용한 다음
 활성화된 voxel에서 위치와 색을 평균한다. 텍스처가 없으면 depth 색을 표시한다.
-두 입력 모두 stereo 점군 raster를 사용하므로 Diffuse 조명 UI는 표시하지 않는다.
+두 입력 모두 stereo 포인트 클라우드 raster를 사용하므로 Diffuse 조명 UI는 표시하지 않는다.
 
 ### 13.3 도구
 
@@ -641,7 +641,7 @@ cndcam_imageviewer/
 | `width`/`height` | 1280/720 | 창 크기 |
 | `show_color`/`show_depth`/`show_3d` | true | 패널 토글 |
 | `show_sparse` | false | 툴바에 Sparse 버튼. 내용은 `setSparseModeControls()` 가 정한다 — 슬라이더가 없으면 미지원 안내 문구 한 줄 (cndcam-viewer 는 세션 탭으로 띄움) |
-| `depth_max_m` | 6.0 | 2D 뎁스 컬러맵 표시 상한(m). 3D 점군 범위는 0.2~6m |
+| `depth_max_m` | 6.0 | 2D 뎁스 컬러맵 표시 상한(m). 3D 포인트 클라우드 범위는 0.2~6m |
 | `depth_min_m` | 0.2 | Threshold 필터 초기 최솟값(m) |
 
 추가 계약:
@@ -657,7 +657,7 @@ cndcam_imageviewer/
 | **GL 백엔드 컴파일타임 분기** | 호스트 desktop-GL3(개발) / 타깃 GLES3(임베디드) 단일 소스 |
 | **GUI 메인 + 변환 워커** | 무거운 CPU 변환을 워커로 → 메인 렌더 경합 제거 |
 | **CUDA/OpenGL PBO** | GPU Frame의 color/depth를 host download 없이 texture로 표시 |
-| **점군 중심** | 첫 유효 점군의 중심을 Reset까지 회전과 줌에 사용 |
+| **포인트 클라우드 중심** | 첫 유효 포인트 클라우드의 중심을 Reset까지 회전과 줌에 사용 |
 | **lazy raster** | 변경 시에만 재래스터 → 정지 시 끊김 제거 |
 
 ---
