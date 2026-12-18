@@ -50,6 +50,7 @@ How to write an entry:
 
 ### Changed
 
+- Models: the small models are deleted.
 - **BREAKING:** Jetson NSDNet replaces the bundled v1.0 TensorRT engines with v1.2 engines for
   JetPack 6.2.1 and 7.2.2. Both the 20 mm and 60 mm baselines have disparity-only and confidence-map
   variants. The default cndcam-viewer config uses the v1.2 disparity-only engines. Update custom

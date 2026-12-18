@@ -14,7 +14,6 @@ Four model sizes are available to accommodate different accuracy and latency req
 | --- | --- | ---: | ---: | --- |
 | Large | 960×720 / 960×540 | 36.81 / 27.76 | 4.75 M | Higher-resolution, accuracy-oriented inference |
 | Normal | 960×720 / 960×540 | 30.31 / 22.84 | 4.15 M | Balance between accuracy and computational cost |
-| Small | 640×480 | 18.27 | 5.20 M | Real-time edge inference |
 | Nano | 640×480 | 15.23 | 4.57 M | Low-latency, NPU-oriented deployment |
 
 ## Engine Files
