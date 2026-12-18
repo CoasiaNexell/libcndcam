@@ -591,9 +591,11 @@ distance from the camera to a flat target, in metres, into the GT box on the too
 |---|---|
 | ROI | The box's ratio, its size in pixels, and `center` or its centre in pixels |
 | Fill rate | Share of pixels in the box that have depth |
-| Z accuracy | Median of (measured - GT) / GT. Positive: reads farther than it is |
+| Z accuracy (median) | Median of (measured - GT) / GT. Positive: reads farther than it is |
+| Z accuracy (MAE) | Mean of \|measured - GT\| / GT. Always positive: how far off on average, either way |
 | Spatial noise | RMS of (measured - GT) / GT |
 | Temporal noise | RMS of each pixel's deviation from its own mean / GT. Updated every 10 frames |
+| Module temperature | Camera module temperature (C), read once a second. `-` when the camera has no sensor (CNS ES board) or the read failed. Shown even without depth |
 
 The top and bottom 0.5% of errors are dropped first. Below 95% fill rate the two noise figures show N/A. Without a GT only the fill
 rate is shown.

@@ -5,7 +5,8 @@
 // recomputed from every frame against a ground-truth distance the user types.
 //
 //   Fill rate       valid pixels / ROI pixels
-//   Z accuracy      median(z - GT) / GT, signed (positive: reads too far)
+//   Z accuracy      median(z - GT) / GT, signed (positive: reads too far),
+//                   and mean(|z - GT|) / GT (MAE), unsigned
 //   Spatial noise   RMS(z - GT) / GT
 //   Temporal noise  RMS of each pixel's deviation from its own mean over a
 //                   block of frames, / GT
@@ -30,7 +31,8 @@ namespace detail {
 struct LiveValidationResult {
     bool valid = false;          // depth arrived and the ROI had pixels
     double fill_rate = 0.0;      // 0..1
-    double z_accuracy_pct = 0.0;
+    double z_accuracy_pct = 0.0;      // signed median
+    double z_accuracy_mae_pct = 0.0;  // mean absolute error
     double spatial_pct = 0.0;
     double temporal_pct = 0.0;
     int temporal_frames = 0;     // 0 until the first block completes

@@ -575,9 +575,11 @@ Validation 탭은 화면 가운데 영역(노란 사각형)의 depth 품질을 �
 |---|---|
 | ROI | 고른 비율, 영역의 픽셀 크기, 그리고 `center` 또는 중심의 픽셀 좌표 |
 | Fill rate | 영역 안에서 depth가 있는 픽셀 비율 |
-| Z accuracy | (측정 - GT)의 중앙값 / GT. +면 실제보다 멀게 잰다 |
+| Z accuracy (median) | (측정 - GT)의 중앙값 / GT. +면 실제보다 멀게 잰다 |
+| Z accuracy (MAE) | \|측정 - GT\|의 평균 / GT. 방향과 상관없이 평균적으로 얼마나 틀리는지(항상 +) |
 | Spatial noise | (측정 - GT)의 RMS / GT |
 | Temporal noise | 픽셀마다 자기 평균에서 흔들린 정도의 RMS / GT. 10프레임마다 갱신 |
+| Module temperature | 카메라 모듈 온도(C), 1초마다 읽음. 센서가 없거나(CNS ES 보드) 읽기에 실패하면 `-`. depth가 없어도 보임 |
 
 오차는 상하위 0.5%를 버리고 계산한다. Fill rate가 95% 미만이면 두 노이즈는 N/A로 나온다. GT가 없으면 Fill rate만 나온다.
 

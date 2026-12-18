@@ -52,6 +52,7 @@
 #include <memory>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <mutex>
 #include <cstdio>
 #include <cstring>
@@ -3343,6 +3344,7 @@ SessionEnd runCnsSession(SessionContext& ctx) {
         load.sample();
         viewer.setPreviewPanel(infoPanel(sensor, timing, memory, load, true));
         viewer.setView2DPanel(infoPanel(sensor, timing, memory, load, false));
+        viewer.setModuleTemperature(sensor.temperature_valid ? sensor.temperature_c : std::numeric_limits<double>::quiet_NaN());
 
         if (pipeline_finished.load()) {
             if (!reported_pipeline_stopped) {

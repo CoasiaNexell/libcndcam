@@ -33,6 +33,7 @@
 #include <filesystem>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -1183,6 +1184,7 @@ SessionEnd runCndSession(SessionContext& ctx) {
                                   temperature_valid, temperature_c);
         viewer.setPreviewPanel(sections);
         viewer.setView2DPanel(std::move(sections));
+        viewer.setModuleTemperature(temperature_valid ? temperature_c : std::numeric_limits<double>::quiet_NaN());
     };
 
     // The worker: block in grab(), publish the newest frame, repeat.

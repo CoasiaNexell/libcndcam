@@ -314,6 +314,7 @@ struct ImageViewer::Impl {
     std::vector<std::string> view2d_info_;    // setView2DInfo(), drawn over 2D.
     std::vector<InfoSection> preview_panel_;  // setPreviewPanel(), the Log strip on Preview.
     std::vector<InfoSection> view2d_panel_;   // setView2DPanel(), on 2D and 3D.
+    double module_temp_c_ = std::numeric_limits<double>::quiet_NaN();  // setModuleTemperature()
     cv::Mat       depth_hover_z16_;
     double        depth_hover_scale_ = 0.001;
     // Grid over the colour panels -- 2D Color and both Preview eyes -- from
@@ -1029,7 +1030,7 @@ struct ImageViewer::Impl {
     float drawValidationPanel(float x, float y, float w) {
         const ImGuiStyle& st = ImGui::GetStyle();
         const float row = ImGui::GetTextLineHeightWithSpacing() + st.CellPadding.y * 2.0f;
-        const float h = ImGui::GetFrameHeight() + st.WindowPadding.y * 2.0f + row * 5.0f + 4.0f;
+        const float h = ImGui::GetFrameHeight() + st.WindowPadding.y * 2.0f + row * 7.0f + 4.0f;
         ImGui::SetNextWindowPos(ImVec2(x, y), ImGuiCond_Always);
         ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_Always);
         ImGui::Begin("Validation", nullptr,
@@ -1037,6 +1038,10 @@ struct ImageViewer::Impl {
                      ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar);
         const detail::LiveValidationResult r = validation_.result();
         const bool have_gt = validation_.groundTruth() > 0.0;
+        // Shown with or without depth, as cndcam-validation's Live tab does.
+        char temp_text[32] = "-";
+        if (!std::isnan(module_temp_c_))
+            std::snprintf(temp_text, sizeof(temp_text), "%.1f C", module_temp_c_);
         // Every move starts the figures over, so while the box is dragged
         // there are none to show; one line instead of a flickering table.
         if (roi_dragging_) {
@@ -1046,6 +1051,7 @@ struct ImageViewer::Impl {
         }
         if (!r.valid) {
             ImGui::TextDisabled("waiting for depth");
+            ImGui::Text("Module temperature  %s", temp_text);
             ImGui::End();
             return h;
         }
@@ -1062,7 +1068,7 @@ struct ImageViewer::Impl {
         };
         if (ImGui::BeginTable("##validation", 2, ImGuiTableFlags_SizingFixedFit |
                                                      ImGuiTableFlags_RowBg)) {
-            ImGui::TableSetupColumn("##k", ImGuiTableColumnFlags_WidthFixed, 140.0f);
+            ImGui::TableSetupColumn("##k", ImGuiTableColumnFlags_WidthFixed, 160.0f);
             ImGui::TableSetupColumn("##v", ImGuiTableColumnFlags_WidthFixed, 240.0f);
             if (r.roi_centred)
                 std::snprintf(buf, sizeof(buf), "%d %% %dx%d, center", r.roi_percent,
@@ -1074,12 +1080,15 @@ struct ImageViewer::Impl {
             std::snprintf(buf, sizeof(buf), "%.2f %%", r.fill_rate * 100.0);
             rowOut("Fill rate", buf, gated);
             if (!have_gt) {
-                rowOut("Z accuracy", "set GT", false);
+                rowOut("Z accuracy (median)", "set GT", false);
+                rowOut("Z accuracy (MAE)", "set GT", false);
                 rowOut("Spatial noise", "set GT", false);
                 rowOut("Temporal noise", "set GT", false);
             } else {
                 std::snprintf(buf, sizeof(buf), "%.2f %%", r.z_accuracy_pct);
-                rowOut("Z accuracy", buf, false);
+                rowOut("Z accuracy (median)", buf, false);
+                std::snprintf(buf, sizeof(buf), "%.2f %%", r.z_accuracy_mae_pct);
+                rowOut("Z accuracy (MAE)", buf, false);
                 if (gated) {
                     rowOut("Spatial noise", "N/A (fill < 95%)", false);
                 } else {
@@ -1095,6 +1104,7 @@ struct ImageViewer::Impl {
                     rowOut("Temporal noise", buf, false);
                 }
             }
+            rowOut("Module temperature", temp_text, false);
             ImGui::EndTable();
         }
         ImGui::End();
@@ -2507,6 +2517,10 @@ void ImageViewer::setPreviewPanel(std::vector<InfoSection> sections) {
 
 void ImageViewer::setView2DPanel(std::vector<InfoSection> sections) {
     impl_->view2d_panel_ = std::move(sections);
+}
+
+void ImageViewer::setModuleTemperature(double celsius) {
+    impl_->module_temp_c_ = celsius;
 }
 
 

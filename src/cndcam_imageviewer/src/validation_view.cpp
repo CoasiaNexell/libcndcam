@@ -185,10 +185,16 @@ void LiveValidation::feedDepth(const ImageBuffer& depth, double scale) {
     r.roi_centred = roi_set.cx == 0.5 && roi_set.cy == 0.5;
     r.fill_rate = fill;
     r.z_accuracy_pct = 0.0;
+    r.z_accuracy_mae_pct = 0.0;
     r.spatial_pct = 0.0;
     if (gt > 0.0 && !errors.empty()) {
         const std::vector<double> e = trimOutliers(std::move(errors));
         r.z_accuracy_pct = 100.0 * sortedMedian(e) / gt;
+        if (!e.empty()) {
+            double abs_sum = 0.0;
+            for (double v : e) abs_sum += std::fabs(v);
+            r.z_accuracy_mae_pct = 100.0 * (abs_sum / e.size()) / gt;
+        }
         if (fill >= kNoiseMinFill) r.spatial_pct = 100.0 * rootMeanSquare(e) / gt;
     }
 

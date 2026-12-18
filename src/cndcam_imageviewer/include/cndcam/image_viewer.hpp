@@ -322,6 +322,10 @@ public:
     // only.
     CNDCAM_API void setPreviewPanel(std::vector<InfoSection> sections);
     CNDCAM_API void setView2DPanel(std::vector<InfoSection> sections);
+    // The module's temperature in degrees Celsius, shown on the Validation
+    // tab's Module temperature row. NaN (the default) shows "-": the source
+    // has no sensor or the last read failed. Main thread only.
+    CNDCAM_API void setModuleTemperature(double celsius);
     // Whether this build uploads device frames straight to GL. False means
     // every frame reaches the screen through host memory, so a source must
     // keep producing host images. Answerable before init().
