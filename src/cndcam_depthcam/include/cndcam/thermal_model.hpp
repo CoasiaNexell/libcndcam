@@ -60,15 +60,27 @@ inline double thermalResolutionScale(double fx0_px, const ThermalDepthConfig& m)
     return fx0_px / m.reference_fx_px;
 }
 
+inline bool hasSecondThermalSegment(const ThermalDepthConfig& m) {
+    return std::isfinite(m.t_mid_c) && std::isfinite(m.dd_slope2_px_per_c) &&
+           m.t_mid_c > m.t_knee_c && m.t_mid_c < m.t_upper_c;
+}
+
 inline double thermalDisparityShift1280Px(double temp_c, const ThermalDepthConfig& m) {
     if (!m.enabled || !std::isfinite(m.t_upper_c) || !std::isfinite(m.t_knee_c) ||
         m.t_upper_c <= m.t_knee_c) {
         return 0.0;
     }
-    const double t = clampTemperature(temp_c, m);
-    const double t_eff = std::clamp(t, m.t_knee_c, m.t_upper_c);
-    const double t_cal_eff = std::clamp(m.t_cal_c, m.t_knee_c, m.t_upper_c);
-    return m.dd_static_1280_px + m.dd_slope1_px_per_c * (t_eff - t_cal_eff);
+    const bool two_seg = hasSecondThermalSegment(m);
+    auto integralFromKnee = [&](double tx) {
+        const double t = clampTemperature(tx, m);
+        const double t_eff = std::clamp(t, m.t_knee_c, m.t_upper_c);
+        if (!two_seg || t_eff <= m.t_mid_c) {
+            return m.dd_slope1_px_per_c * (t_eff - m.t_knee_c);
+        }
+        return m.dd_slope1_px_per_c * (m.t_mid_c - m.t_knee_c) +
+               m.dd_slope2_px_per_c * (t_eff - m.t_mid_c);
+    };
+    return m.dd_static_1280_px + (integralFromKnee(temp_c) - integralFromKnee(m.t_cal_c));
 }
 
 /// Disparity shift (pixels at fx0_px resolution) to subtract from raw disparity
@@ -83,8 +95,10 @@ struct ThermalEnvOverrideResult {
     bool comp_overridden = false;
     bool tcal_overridden = false;
     bool tknee_overridden = false;
+    bool tmid_overridden = false;
     bool tupper_overridden = false;
     bool slope1_overridden = false;
+    bool slope2_overridden = false;
     bool static_dd_overridden = false;
     bool invalid_bounds = false;
 };
@@ -148,13 +162,16 @@ inline ThermalEnvOverrideResult applyThermalEnvOverridesWithLookup(ThermalDepthC
     ThermalEnvOverrideResult res{};
     res.tcal_overridden = detail::parseThermalEnvDouble(lookup("CNDCAM_THERMAL_TCAL"), cfg.t_cal_c);
     res.tknee_overridden = detail::parseThermalEnvDouble(lookup("CNDCAM_THERMAL_TKNEE"), cfg.t_knee_c);
+    res.tmid_overridden = detail::parseThermalEnvDouble(lookup("CNDCAM_THERMAL_TMID"), cfg.t_mid_c);
     res.tupper_overridden = detail::parseThermalEnvDouble(lookup("CNDCAM_THERMAL_TUPPER"), cfg.t_upper_c);
     res.slope1_overridden =
         detail::parseThermalEnvDouble(lookup("CNDCAM_THERMAL_SLOPE1"), cfg.dd_slope1_px_per_c);
+    res.slope2_overridden =
+        detail::parseThermalEnvDouble(lookup("CNDCAM_THERMAL_SLOPE2"), cfg.dd_slope2_px_per_c);
     res.static_dd_overridden =
         detail::parseThermalEnvDouble(lookup("CNDCAM_THERMAL_STATIC_DD"), cfg.dd_static_1280_px);
 
-    if (res.slope1_overridden || res.static_dd_overridden) {
+    if (res.slope1_overridden || res.slope2_overridden || res.static_dd_overridden) {
         cfg.enabled = true;
     }
 
@@ -165,7 +182,8 @@ inline ThermalEnvOverrideResult applyThermalEnvOverridesWithLookup(ThermalDepthC
         res.invalid_bounds = true;
     }
     res.any_applied = res.comp_overridden || res.tcal_overridden || res.tknee_overridden ||
-                      res.tupper_overridden || res.slope1_overridden ||
+                      res.tmid_overridden || res.tupper_overridden ||
+                      res.slope1_overridden || res.slope2_overridden ||
                       res.static_dd_overridden;
     return res;
 }
@@ -194,10 +212,12 @@ inline ThermalDepthConfig thermalConfigFromCalibration(const StereoRectifyParams
     const CalibrationThermal& th = params.thermal;
     if (th.present) {
         if (isThermalTempSet(th.t_knee_c)) cfg.t_knee_c = th.t_knee_c;
+        if (isThermalTempSet(th.t_mid_c)) cfg.t_mid_c = th.t_mid_c;
         if (isThermalTempSet(th.t_upper_c)) cfg.t_upper_c = th.t_upper_c;
         if (th.reference_fx_px > 0.0) {
             cfg.alpha_f_per_c = th.alpha_f_per_c;
             cfg.dd_slope1_px_per_c = th.dd_slope1_px_per_c;
+            cfg.dd_slope2_px_per_c = th.dd_slope2_px_per_c;
             cfg.dd_static_1280_px = th.dd_static_px;
             cfg.reference_fx_px = th.reference_fx_px;
         }

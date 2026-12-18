@@ -645,6 +645,97 @@ void testCns101BoundedTwoPointMath() {
     CHECK(std::abs(fscale_405 - (1.0 + 2.19e-4 * (40.5 - 28.0))) < 1e-12);
 }
 
+void testTwoSegmentPiecewiseMathEnvAndFlashV2() {
+    // 1) Piecewise-linear continuity across t_mid_c and clamping at [t_knee_c, t_upper_c].
+    ThermalDepthConfig cfg = makeCnd100CasedDefaults();
+    cfg.enabled = true;
+    cfg.t_cal_c = 31.37;
+    cfg.t_knee_c = 31.0;
+    cfg.t_mid_c = 36.0;
+    cfg.t_upper_c = 41.6;
+    cfg.dd_slope1_px_per_c = 0.045;
+    cfg.dd_slope2_px_per_c = 0.122;
+    cfg.dd_static_1280_px = 0.0;
+
+    CHECK(hasSecondThermalSegment(cfg));
+    CHECK(std::abs(thermalDisparityShift1280Px(31.37, cfg)) < 1e-12);
+    CHECK(std::abs(thermalDisparityShift1280Px(29.0, cfg) - (0.045 * (31.0 - 31.37))) < 1e-12);
+    const double dd_36 = thermalDisparityShift1280Px(36.0, cfg);
+    CHECK(std::abs(dd_36 - (0.045 * (36.0 - 31.37))) < 1e-12);
+    const double dd_39 = thermalDisparityShift1280Px(39.0, cfg);
+    CHECK(std::abs(dd_39 - (dd_36 + 0.122 * (39.0 - 36.0))) < 1e-12);
+    CHECK(std::abs(thermalDisparityShift1280Px(45.0, cfg) -
+                   thermalDisparityShift1280Px(41.6, cfg)) < 1e-12);
+
+    // Z14 LUT at 39.0 C must invert d_raw = d_true + dd_39 -> GT = 1.970 m.
+    std::vector<std::uint16_t> lut;
+    buildZ14CompLut(kFx1280, kBaselineM, 39.0, cfg, lut);
+    const double fscale_39 = thermalFocalScale(39.0, cfg);
+    const double d_true = (kFx1280 * fscale_39 * kBaselineM) / 1.970;
+    const double d_raw = d_true + thermalResolutionScale(kFx1280, cfg) * dd_39;
+    const std::uint16_t z_raw_mm = static_cast<std::uint16_t>(
+        std::lround((kFx1280 * kBaselineM * 1000.0) / d_raw));
+    CHECK(std::abs(static_cast<int>(lut[z_raw_mm]) - 1970) <= 2);
+
+    // 2) Flash v2 encode/decode round-trip, CRC protection, and downgrade to v1.
+    std::vector<std::uint8_t> log_blob(4096, 0x00);
+    std::string why;
+    CHECK(patchLogWithThermalRecord(log_blob, cfg, &why));
+    CHECK(log_blob[kFlashThermalRecordOffset + 8] == kFlashThermalVersion2);
+    CHECK(decodeThermalFlashRecord(log_blob.data() + kFlashThermalRecordOffset,
+                                   kFlashThermalRecordSize, cfg) == false); // requires 80 B for v2
+    ThermalDepthConfig decoded = makeCnd100CasedDefaults();
+    CHECK(decodeThermalFlashRecord(log_blob.data() + kFlashThermalRecordOffset,
+                                   kFlashThermalRecordV2Size, decoded));
+    CHECK(hasSecondThermalSegment(decoded));
+    CHECK(std::abs(decoded.t_mid_c - 36.0) < 1e-5);
+    CHECK(std::abs(decoded.dd_slope1_px_per_c - 0.045) < 1e-12);
+    CHECK(std::abs(decoded.dd_slope2_px_per_c - 0.122) < 1e-12);
+
+    // Corrupt v2 extension byte -> CRC must reject.
+    auto bad_v2 = log_blob;
+    bad_v2[kFlashThermalRecordOffset + 66] ^= 0x08;
+    ThermalDepthConfig untouched = makeCnd100CasedDefaults();
+    CHECK(!decodeThermalFlashRecord(bad_v2.data() + kFlashThermalRecordOffset,
+                                    kFlashThermalRecordV2Size, untouched));
+
+    // Downgrade v2 -> v1 clears t_mid/slope2 and zeroes tail bytes 64..79.
+    ThermalDepthConfig v1_cfg = cfg;
+    v1_cfg.t_mid_c = 0.0;
+    v1_cfg.dd_slope2_px_per_c = 0.0;
+    CHECK(patchLogWithThermalRecord(log_blob, v1_cfg, &why));
+    CHECK(log_blob[kFlashThermalRecordOffset + 8] == kFlashThermalVersion);
+    CHECK(cndcam::esp876::detail::isErasedOrBlank(
+        log_blob.data() + kFlashThermalRecordOffset + kFlashThermalRecordSize,
+        kFlashThermalRecordV2Size - kFlashThermalRecordSize));
+    ThermalDepthConfig decoded_v1 = cfg;
+    CHECK(decodeThermalFlashRecord(log_blob.data() + kFlashThermalRecordOffset,
+                                   kFlashThermalRecordV2Size, decoded_v1));
+    CHECK(!hasSecondThermalSegment(decoded_v1));
+    CHECK(decoded_v1.dd_slope2_px_per_c == 0.0);
+
+    // 3) Env overrides for CNDCAM_THERMAL_TMID & CNDCAM_THERMAL_SLOPE2.
+    ThermalDepthConfig env_cfg = makeCnd100CasedDefaults();
+    const std::map<std::string, std::string> env_2seg = {
+        {"CNDCAM_THERMAL_TKNEE", "31.0"},
+        {"CNDCAM_THERMAL_TMID", "36.0"},
+        {"CNDCAM_THERMAL_TUPPER", "41.6"},
+        {"CNDCAM_THERMAL_SLOPE1", "0.045"},
+        {"CNDCAM_THERMAL_SLOPE2", "0.122"},
+    };
+    auto env_lookup = [&](const char* k) -> std::string {
+        auto it = env_2seg.find(k);
+        return it == env_2seg.end() ? std::string{} : it->second;
+    };
+    const ThermalEnvOverrideResult res =
+        applyThermalEnvOverridesWithLookup(env_cfg, env_lookup);
+    CHECK(res.any_applied && res.tmid_overridden && res.slope2_overridden);
+    CHECK(env_cfg.enabled);
+    CHECK(hasSecondThermalSegment(env_cfg));
+    CHECK(std::abs(env_cfg.t_mid_c - 36.0) < 1e-12);
+    CHECK(std::abs(env_cfg.dd_slope2_px_per_c - 0.122) < 1e-12);
+}
+
 } // namespace
 
 NXTEST_CASE(esp876_thermal_comp) {
@@ -662,5 +753,6 @@ NXTEST_CASE(esp876_thermal_comp) {
     testLegacyLayoutRejectedAndRoundtrip();
     testEmaTemperatureFilter();
     testEnvOverridesForTwoPointAndInvalidBounds();
+    testTwoSegmentPiecewiseMathEnvAndFlashV2();
     return nxtest::report("esp876_thermal_comp");
 }

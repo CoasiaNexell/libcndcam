@@ -934,10 +934,21 @@ struct CndUsbAdapter::XuTransport {
     };
 
     mutable std::mutex thermal_mutex;
+    int calib_slot = 0;
+    struct FlashThermalSlotCacheEntry {
+        bool probed = false;
+        bool present = false;
+        bool corrupt = false;
+        ThermalDepthConfig cfg{};
+    };
+    FlashThermalSlotCacheEntry thermal_flash_cache[esp876::layout::kCalibSlots]{};
     ThermalHardwareProfileSpec thermal_profile_spec{};
     ThermalDepthConfig thermal_cfg{};
     esp876::ThermalRuntimeState thermal_rt{};
     bool thermal_from_flash = false;
+    bool thermal_api_model_overridden = false;
+    bool thermal_has_enabled_override = false;
+    bool thermal_enabled_override = false;
     std::string thermal_source = "none";
     bool thermal_temp_valid = false;
     bool thermal_dirty = true;
@@ -988,33 +999,101 @@ struct CndUsbAdapter::XuTransport {
         return ok;
     }
 
-    static bool readThermalRecordFromFlash(const std::string& video_path,
-                                           ThermalDepthConfig& in_out_cfg) {
+    static bool thermalModelParamsEqual(const ThermalDepthConfig& a,
+                                        const ThermalDepthConfig& b) {
+        auto same = [](double x, double y) {
+            return (std::isnan(x) && std::isnan(y)) || std::abs(x - y) <= 1e-12;
+        };
+        return a.profile == b.profile &&
+               same(a.t_cal_c, b.t_cal_c) &&
+               same(a.t_knee_c, b.t_knee_c) &&
+               same(a.t_mid_c, b.t_mid_c) &&
+               same(a.t_upper_c, b.t_upper_c) &&
+               same(a.alpha_f_per_c, b.alpha_f_per_c) &&
+               same(a.dd_slope1_px_per_c, b.dd_slope1_px_per_c) &&
+               same(a.dd_slope2_px_per_c, b.dd_slope2_px_per_c) &&
+               same(a.dd_static_1280_px, b.dd_static_1280_px) &&
+               same(a.reference_fx_px, b.reference_fx_px);
+    }
+
+    static bool readThermalRecordAtSlot(const std::string& video_path,
+                                        int slot,
+                                        ThermalDepthConfig& in_out_cfg,
+                                        bool& out_corrupt) {
+        out_corrupt = false;
         if (!esp876::FlashReader::isAvailable() || video_path.empty()) return false;
+        if (slot < 0 || slot >= esp876::layout::kCalibSlots) return false;
         esp876::FlashReader fr;
         if (!fr.open(video_path)) return false;
         const esp876::layout::CalibFile log_file{
-            esp876::layout::Region::kCalibration, esp876::layout::CalibGroup::kFactory, 0};
+            esp876::layout::Region::kCalibration, esp876::layout::CalibGroup::kFactory, slot};
         std::uint32_t len = 0;
         if (!fr.fileLength(log_file, len)) return false;
         const std::uint32_t v1_end =
             esp876::kFlashThermalRecordOffset +
             static_cast<std::uint32_t>(esp876::kFlashThermalRecordSize);
         if (len < v1_end) return false;
+        const std::uint32_t want_len = std::min<std::uint32_t>(
+            static_cast<std::uint32_t>(esp876::kFlashThermalRecordMaxSize),
+            len - esp876::kFlashThermalRecordOffset);
         std::vector<std::uint8_t> tail;
-        if (!fr.read(log_file, esp876::kFlashThermalRecordOffset,
-                     static_cast<std::uint32_t>(esp876::kFlashThermalRecordSize), tail)) {
+        if (!fr.read(log_file, esp876::kFlashThermalRecordOffset, want_len, tail)) {
             return false;
         }
         if (!esp876::decodeThermalFlashRecord(tail.data(), tail.size(), in_out_cfg)) {
             if (!esp876::detail::isErasedOrBlank(tail.data(), tail.size())) {
+                out_corrupt = true;
                 CNDCAM_LOG_WARN("CndUsbAdapter",
-                                "thermal comp: invalid or corrupt flash thermal record; "
-                                "compensation disabled");
+                                "thermal comp: invalid or corrupt flash thermal record in slot "
+                                    << slot << "; compensation disabled");
             }
             return false;
         }
         return true;
+    }
+
+    bool loadFlashThermalForSlot(int slot, ThermalDepthConfig& in_out_cfg, int& out_loaded_slot) {
+        out_loaded_slot = -1;
+        const int clamped = (slot >= 0 && slot < esp876::layout::kCalibSlots) ? slot : 0;
+        auto probe_slot = [&](int s, ThermalDepthConfig& dst, bool& out_corrupt) -> bool {
+            FlashThermalSlotCacheEntry cached;
+            {
+                std::lock_guard<std::mutex> lk(thermal_mutex);
+                cached = thermal_flash_cache[s];
+            }
+            if (!cached.probed) {
+                ThermalDepthConfig rec = in_out_cfg;
+                bool corrupt = false;
+                const bool ok = readThermalRecordAtSlot(color_path, s, rec, corrupt);
+                std::lock_guard<std::mutex> lk(thermal_mutex);
+                thermal_flash_cache[s].probed = true;
+                thermal_flash_cache[s].present = ok;
+                thermal_flash_cache[s].corrupt = corrupt;
+                thermal_flash_cache[s].cfg = rec;
+                cached = thermal_flash_cache[s];
+            }
+            out_corrupt = cached.corrupt;
+            if (cached.present) {
+                dst = cached.cfg;
+                return true;
+            }
+            return false;
+        };
+
+        bool corrupt = false;
+        if (probe_slot(clamped, in_out_cfg, corrupt)) {
+            out_loaded_slot = clamped;
+            return true;
+        }
+        if (corrupt) return false;
+        if (clamped > 0) {
+            bool s0_corrupt = false;
+            if (probe_slot(0, in_out_cfg, s0_corrupt)) {
+                out_loaded_slot = 0;
+                return true;
+            }
+        }
+        return false;
     }
 
     void rebuildThermalLutsLocked(double temp_c) {
@@ -1062,18 +1141,33 @@ struct CndUsbAdapter::XuTransport {
     }
 
     void initThermalCompensation(bool load_env) {
-        if (load_env) {
+        bool api_overridden = false;
+        int active_slot = 0;
+        bool has_enabled_override = false;
+        bool enabled_override = false;
+        {
+            std::lock_guard<std::mutex> lk(thermal_mutex);
+            api_overridden = thermal_api_model_overridden;
+            active_slot = (calib_slot >= 0 && calib_slot < esp876::layout::kCalibSlots)
+                              ? calib_slot
+                              : 0;
+            has_enabled_override = thermal_has_enabled_override;
+            enabled_override = thermal_enabled_override;
+        }
+        if (load_env && !api_overridden) {
             ThermalDepthConfig loaded = thermal_profile_spec.defaults;
             bool got_flash = false;
+            int loaded_slot = -1;
             std::string source = "none";
             bool flash_active = false;
             if (thermal_profile_spec.calibrated) {
-                got_flash = readThermalRecordFromFlash(color_path, loaded);
+                got_flash = loadFlashThermalForSlot(active_slot, loaded, loaded_slot);
                 if (got_flash) source = "flash";
                 const esp876::ThermalEnvOverrideResult env_res =
                     esp876::applyThermalEnvOverrides(loaded);
                 const bool env_redefined_model =
-                    env_res.slope1_overridden || env_res.static_dd_overridden ||
+                    env_res.slope1_overridden || env_res.slope2_overridden ||
+                    env_res.static_dd_overridden || env_res.tmid_overridden ||
                     env_res.tupper_overridden;
                 flash_active = got_flash && !env_redefined_model;
                 if (env_res.invalid_bounds) {
@@ -1082,18 +1176,38 @@ struct CndUsbAdapter::XuTransport {
                                         << "t_knee=" << loaded.t_knee_c
                                         << " t_upper=" << loaded.t_upper_c << ")");
                     source = "none";
-                } else if (env_res.any_applied) {
-                    if (loaded.enabled || env_res.comp_overridden) {
-                        source = "env";
+                } else {
+                    if (env_res.any_applied) {
+                        if (loaded.enabled || env_res.comp_overridden) {
+                            source = "env";
+                        }
+                        CNDCAM_LOG_INFO("CndUsbAdapter",
+                                        "thermal comp: env override applied (slot=" << active_slot
+                                            << " enabled=" << (loaded.enabled ? 1 : 0)
+                                            << " t_cal=" << loaded.t_cal_c
+                                            << " t_knee=" << loaded.t_knee_c
+                                            << " t_mid=" << loaded.t_mid_c
+                                            << " t_upper=" << loaded.t_upper_c
+                                            << " slope1=" << loaded.dd_slope1_px_per_c
+                                            << " slope2=" << loaded.dd_slope2_px_per_c
+                                            << " dd_static=" << loaded.dd_static_1280_px << ")");
+                    } else if (got_flash) {
+                        CNDCAM_LOG_INFO("CndUsbAdapter",
+                                        "thermal comp: loaded slot " << loaded_slot
+                                            << (loaded_slot != active_slot
+                                                    ? " (fallback for slot " +
+                                                          std::to_string(active_slot) + ")"
+                                                    : "")
+                                            << " (t_cal=" << loaded.t_cal_c
+                                            << " t_knee=" << loaded.t_knee_c
+                                            << " t_mid=" << loaded.t_mid_c
+                                            << " t_upper=" << loaded.t_upper_c
+                                            << " slope1=" << loaded.dd_slope1_px_per_c
+                                            << " slope2=" << loaded.dd_slope2_px_per_c << ")");
                     }
-                    CNDCAM_LOG_INFO("CndUsbAdapter",
-                                    "thermal comp: env override applied ("
-                                        << "enabled=" << (loaded.enabled ? 1 : 0)
-                                        << " t_cal=" << loaded.t_cal_c
-                                        << " t_knee=" << loaded.t_knee_c
-                                        << " t_upper=" << loaded.t_upper_c
-                                        << " slope1=" << loaded.dd_slope1_px_per_c
-                                        << " dd_static=" << loaded.dd_static_1280_px << ")");
+                    if (has_enabled_override) {
+                        loaded.enabled = enabled_override;
+                    }
                 }
             }
             std::lock_guard<std::mutex> lk(thermal_mutex);
@@ -2390,7 +2504,8 @@ bool slotModelForStream(const std::string& video_path, int stream_w, int stream_
 
 // `stream_w`/`stream_h` are the geometry the chosen mode actually delivers.
 bool loadIntrinsicsFromFlash(const std::string& video_path, Intrinsics& intr,
-                             double& baseline_m, int stream_w, int stream_h) {
+                             double& baseline_m, int stream_w, int stream_h,
+                             int* calib_slot_out = nullptr) {
     SlotModel sm;
     bool exact = false;
     if (!slotModelForStream(video_path, stream_w, stream_h, sm, exact)) return false;
@@ -2403,6 +2518,7 @@ bool loadIntrinsicsFromFlash(const std::string& video_path, Intrinsics& intr,
     intr.distortion_model = DistortionModel::None;
     intr.calibration_source = CalibrationSource::DeviceFlash;
     baseline_m = sm.baseline_m;
+    if (calib_slot_out) *calib_slot_out = sm.slot;
     std::cout << "[CndUsbAdapter] intrinsics from the module's own flash, slot " << sm.slot
               << (exact ? "" : " scaled") << " for " << stream_w << "x" << stream_h
               << ": fx=" << intr.fx << " fy=" << intr.fy << " cx=" << intr.cx
@@ -2420,10 +2536,12 @@ bool loadIntrinsicsFromFlash(const std::string& video_path, Intrinsics& intr,
 // for it. Reading flash needs no per-unit provisioning, so this is the normal
 // path and the environment variable is only an override for bring-up.
 bool cameraModelForMode(const std::string& color_path, int depth_w, int depth_h,
-                        Intrinsics& intr, std::vector<std::uint8_t>& zd_table, double& baseline_m) {
+                        Intrinsics& intr, std::vector<std::uint8_t>& zd_table, double& baseline_m,
+                        int* calib_slot_out = nullptr) {
     double baseline = 0.0;
     baseline_m = 0.0;
-    if (loadIntrinsicsFromFlash(color_path, intr, baseline, depth_w, depth_h)) {
+    if (calib_slot_out) *calib_slot_out = -1;
+    if (loadIntrinsicsFromFlash(color_path, intr, baseline, depth_w, depth_h, calib_slot_out)) {
         baseline_m = baseline;
         // The disparity table follows from the same two numbers. Per slot: the
         // table the chip uses for a mode is built from that mode's P1.fx and T.
@@ -2919,12 +3037,16 @@ bool CndUsbAdapter::openXu(const OpenParams& params) {
     xu->intr_base.height = chosen->depth_height;
     xu->intr_base.depth_scale = 0.001;
     xu->intr_base.distortion_model = DistortionModel::None;   // rectified output
+    int initial_slot = -1;
     const bool have_model = cameraModelForMode(xu->color_path, chosen->depth_width,
                                                chosen->depth_height, xu->intr_base,
-                                               xu->zd_base_table, xu->baseline_m);
+                                               xu->zd_base_table, xu->baseline_m,
+                                               &initial_slot);
     xu->intr = xu->intr_base;
     xu->zd_table = xu->zd_base_table;
     loadChipRectification(xu->color_path, *chosen, xu->chip);
+    if (initial_slot < 0 && xu->chip.slot >= 0) initial_slot = xu->chip.slot;
+    xu->calib_slot = (initial_slot >= 0) ? initial_slot : 0;
     {
         DeviceModel pid_model{};
         const ThermalHardwareProfile hw_profile = modelForProductId(xu->product_id, pid_model)
@@ -3579,9 +3701,17 @@ void CndUsbAdapter::setThermalCompensationConfig(const ThermalDepthConfig& cfg) 
     }
     {
         std::lock_guard<std::mutex> lk(xu_->thermal_mutex);
+        const bool model_changed = !xu_->thermalModelParamsEqual(xu_->thermal_cfg, next);
         xu_->thermal_cfg = next;
-        xu_->thermal_from_flash = false;
-        xu_->thermal_source = next.enabled ? "api" : "none";
+        xu_->thermal_has_enabled_override = true;
+        xu_->thermal_enabled_override = next.enabled;
+        if (model_changed) {
+            xu_->thermal_api_model_overridden = true;
+            xu_->thermal_from_flash = false;
+            xu_->thermal_source = next.enabled ? "api" : "none";
+        } else if (!xu_->thermal_from_flash && xu_->thermal_source != "env") {
+            xu_->thermal_source = next.enabled ? "api" : "none";
+        }
         xu_->thermal_dirty = true;
         need_initial_temp = xu_->thermal_profile_spec.calibrated && next.enabled &&
                             !xu_->thermal_temp_valid && xu_->intr_base.fx > 0.0 &&
@@ -3667,6 +3797,7 @@ bool CndUsbAdapter::calibrateThermalStaticOffset(double ground_truth_m,
         return false;
     }
     xu_->thermal_cfg.dd_static_1280_px = new_dd;
+    xu_->thermal_api_model_overridden = true;
     xu_->thermal_from_flash = false;
     xu_->thermal_source = xu_->thermal_cfg.enabled ? "api" : "none";
     xu_->thermal_dirty = true;
@@ -3735,6 +3866,7 @@ bool CndUsbAdapter::applyThermalTwoPointCalibration(const ThermalCalibrationPoin
     ThermalDepthConfig next = xu_->thermal_cfg;
     if (!esp876::solveThermalTwoPointCalibration(p1, p2, next, why)) return false;
     xu_->thermal_cfg = next;
+    xu_->thermal_api_model_overridden = true;
     xu_->thermal_from_flash = false;
     xu_->thermal_source = "api";
     xu_->thermal_dirty = true;
@@ -3773,6 +3905,7 @@ bool CndUsbAdapter::calibrateThermalTwoPoint(double t1_c, double gt1_m, double m
     ThermalDepthConfig next = xu_->thermal_cfg;
     if (!esp876::solveThermalTwoPointCalibration(p1, p2, next, why)) return false;
     xu_->thermal_cfg = next;
+    xu_->thermal_api_model_overridden = true;
     xu_->thermal_from_flash = false;
     xu_->thermal_source = "api";
     xu_->thermal_dirty = true;
@@ -3789,14 +3922,17 @@ bool CndUsbAdapter::calibrateThermalTwoPoint(double t1_c, double gt1_m, double m
 
 #if defined(__linux__) || defined(_WIN32)
 namespace {
-bool updateFlashThermalSlotZero(const std::string& color_path,
-                                const ThermalDepthConfig* cfg_to_write,
-                                const std::string& backup_dir,
-                                std::string* why) {
+bool updateFlashThermalSlot(const std::string& color_path,
+                            int slot,
+                            const ThermalDepthConfig* cfg_to_write,
+                            const std::string& backup_dir,
+                            std::string* why) {
     auto fail = [&](const std::string& msg) {
         if (why) *why = msg;
         return false;
     };
+    if (slot < 0 || slot >= esp876::layout::kCalibSlots)
+        return fail("invalid Factory calibration slot " + std::to_string(slot));
     if (!esp876::FlashReader::isAvailable())
         return fail("eSP876 flash layout module is unavailable");
     esp876::FlashReader fr;
@@ -3804,10 +3940,10 @@ bool updateFlashThermalSlotZero(const std::string& color_path,
         return fail("cannot open module flash control node");
 
     const esp876::layout::CalibFile log_file{
-        esp876::layout::Region::kCalibration, esp876::layout::CalibGroup::kFactory, 0};
+        esp876::layout::Region::kCalibration, esp876::layout::CalibGroup::kFactory, slot};
     std::vector<std::uint8_t> log;
     if (!fr.read(log_file, log))
-        return fail("failed to read Factory slot 0 calibration log");
+        return fail("failed to read Factory slot " + std::to_string(slot) + " calibration log");
 
     std::vector<std::uint8_t> new_log = log;
     std::string reason;
@@ -3816,6 +3952,7 @@ bool updateFlashThermalSlotZero(const std::string& color_path,
         : esp876::eraseThermalRecordFromLog(new_log, &reason);
     if (!ok) return fail(reason);
 
+    const std::string log_name = "log_f" + std::to_string(slot) + ".bin";
     std::string created_backup_dir;
     if (backup_dir.empty()) {
         return fail("backup directory is required before flashing");
@@ -3840,14 +3977,15 @@ bool updateFlashThermalSlotZero(const std::string& color_path,
                    (std::string(stamp) + "_" + std::to_string(suffix) + "_thermal_before_" + tag);
         }
         fs::create_directories(bdir, ec);
-        if (ec || !saveBlob((bdir / "log_f0.bin").string(), log))
-            return fail("failed to write backup " + (bdir / "log_f0.bin").string() + "; nothing flashed");
+        if (ec || !saveBlob((bdir / log_name).string(), log))
+            return fail("failed to write backup " + (bdir / log_name).string() + "; nothing flashed");
         {
             std::ofstream meta(bdir / "thermal_backup.txt");
             if (meta.good()) {
                 meta << "timestamp=" << stamp << "\n"
                      << "tool=libcndcam\n"
                      << "serial=" << tag << "\n"
+                     << "slot=" << slot << "\n"
                      << "before=" << esp876::describeThermalLogTail(log) << "\n"
                      << "after=" << esp876::formatThermalConfigSummary(cfg_to_write) << "\n";
             }
@@ -3874,6 +4012,7 @@ bool updateFlashThermalSlotZero(const std::string& color_path,
         std::ofstream hist(fs::path(backup_dir) / "thermal_history.log", std::ios::app);
         if (hist.good()) {
             hist << stamp << " | tool=libcndcam | serial=" << (serial.empty() ? "unknown" : serial)
+                 << " | slot=" << slot
                  << " | before={" << esp876::describeThermalLogTail(log) << "}"
                  << " | after={" << esp876::formatThermalConfigSummary(cfg_to_write) << "}"
                  << " | backup=" << created_backup_dir << "\n";
@@ -3894,6 +4033,7 @@ bool CndUsbAdapter::saveThermalCompensationToFlash(const std::string& backup_dir
     }
     std::string color_path;
     ThermalDepthConfig cfg_copy;
+    int target_slot = 0;
     {
         std::lock_guard<std::mutex> lk(xu_->thermal_mutex);
         if (!xu_->thermal_profile_spec.calibrated) {
@@ -3902,9 +4042,14 @@ bool CndUsbAdapter::saveThermalCompensationToFlash(const std::string& backup_dir
         }
         color_path = xu_->color_path;
         cfg_copy = xu_->thermal_cfg;
+        target_slot = (xu_->calib_slot >= 0 && xu_->calib_slot < esp876::layout::kCalibSlots)
+                          ? xu_->calib_slot
+                          : 0;
     }
-    if (!updateFlashThermalSlotZero(color_path, &cfg_copy, backup_dir, why)) return false;
+    if (!updateFlashThermalSlot(color_path, target_slot, &cfg_copy, backup_dir, why)) return false;
     std::lock_guard<std::mutex> lk(xu_->thermal_mutex);
+    for (auto& c : xu_->thermal_flash_cache) c = {};
+    xu_->thermal_api_model_overridden = false;
     xu_->thermal_from_flash = true;
     xu_->thermal_source = xu_->thermal_cfg.enabled ? "flash" : "none";
     return true;
@@ -3924,19 +4069,31 @@ bool CndUsbAdapter::eraseThermalCompensationFromFlash(const std::string& backup_
     }
     std::string color_path;
     ThermalDepthConfig defaults;
+    int target_slot = 0;
     {
         std::lock_guard<std::mutex> lk(xu_->thermal_mutex);
         color_path = xu_->color_path;
         defaults = xu_->thermal_profile_spec.defaults;
+        target_slot = (xu_->calib_slot >= 0 && xu_->calib_slot < esp876::layout::kCalibSlots)
+                          ? xu_->calib_slot
+                          : 0;
     }
-    if (!updateFlashThermalSlotZero(color_path, nullptr, backup_dir, why)) return false;
-    std::lock_guard<std::mutex> lk(xu_->thermal_mutex);
-    xu_->thermal_from_flash = false;
-    xu_->thermal_source = "none";
-    xu_->thermal_cfg = defaults;
-    xu_->thermal_dirty = true;
-    xu_->rebuildThermalLutsLocked(xu_->thermal_temp_c);
-    intr_ = xu_->intr;
+    if (!updateFlashThermalSlot(color_path, target_slot, nullptr, backup_dir, why)) return false;
+    {
+        std::lock_guard<std::mutex> lk(xu_->thermal_mutex);
+        for (auto& c : xu_->thermal_flash_cache) c = {};
+        xu_->thermal_api_model_overridden = false;
+        xu_->thermal_has_enabled_override = false;
+        xu_->thermal_from_flash = false;
+        xu_->thermal_source = "none";
+        xu_->thermal_cfg = defaults;
+        xu_->thermal_dirty = true;
+    }
+    xu_->initThermalCompensation(/*load_env=*/true);
+    {
+        std::lock_guard<std::mutex> lk(xu_->thermal_mutex);
+        intr_ = xu_->intr;
+    }
     return true;
 #else
     (void)backup_dir;
@@ -4829,11 +4986,14 @@ bool CndUsbAdapter::setCaptureMode(int id) {
         model.distortion_model = DistortionModel::None;
         std::vector<std::uint8_t> zd;
         double baseline_m = 0.0;
+        int next_slot = -1;
         if (m->has_depth)
-            cameraModelForMode(xu_->color_path, m->depth_width, m->depth_height, model, zd, baseline_m);
+            cameraModelForMode(xu_->color_path, m->depth_width, m->depth_height, model, zd, baseline_m,
+                               &next_slot);
         // Read the chosen slot before restarting the stream.
         ChipRectState chip;
         loadChipRectification(xu_->color_path, *m, chip);
+        if (next_slot < 0 && chip.slot >= 0) next_slot = chip.slot;
 
         // A disparity mode without a table would publish disparity codes in a field
         // documented as millimetres, which is worse than refusing: nothing
@@ -4873,6 +5033,7 @@ bool CndUsbAdapter::setCaptureMode(int id) {
         if (m->has_depth) {
             {
                 std::lock_guard<std::mutex> lk(xu_->thermal_mutex);
+                xu_->calib_slot = (next_slot >= 0) ? next_slot : 0;
                 xu_->intr_base = model;
                 xu_->zd_base_table = std::move(zd);
                 xu_->intr = xu_->intr_base;
@@ -4881,7 +5042,7 @@ bool CndUsbAdapter::setCaptureMode(int id) {
                 xu_->z14_comp_lut.clear();
                 xu_->thermal_dirty = true;
             }
-            xu_->initThermalCompensation(/*load_env=*/false);
+            xu_->initThermalCompensation(/*load_env=*/true);
         } else {
             std::lock_guard<std::mutex> lk(xu_->thermal_mutex);
             xu_->intr_base.width = 0;     // no depth stream to describe

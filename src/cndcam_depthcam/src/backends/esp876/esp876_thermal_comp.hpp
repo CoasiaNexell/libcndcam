@@ -29,8 +29,11 @@ inline constexpr std::size_t kZ14LutEntries = 16384;   // 14-bit [0, 16383] mm
 // factory provisioning and eSPCalibrator runs.
 inline constexpr std::uint32_t kFlashThermalRecordOffset = 3840;
 inline constexpr std::size_t   kFlashThermalRecordSize = 64;
+inline constexpr std::size_t   kFlashThermalRecordV2Size = 80;
+inline constexpr std::size_t   kFlashThermalRecordMaxSize = kFlashThermalRecordV2Size;
 inline constexpr char          kFlashThermalMagic[8] = {'C', 'N', 'D', 'T', 'H', 'R', 'M', '1'};
 inline constexpr std::uint16_t kFlashThermalVersion = 1;
+inline constexpr std::uint16_t kFlashThermalVersion2 = 2;
 
 using cndcam::thermal::ThermalRuntimeState;
 using cndcam::thermal::clampTemperature;
@@ -38,6 +41,7 @@ using cndcam::thermal::updateEmaTemperature;
 using cndcam::thermal::rawThermalFocalScale;
 using cndcam::thermal::thermalFocalScale;
 using cndcam::thermal::thermalResolutionScale;
+using cndcam::thermal::hasSecondThermalSegment;
 using cndcam::thermal::thermalDisparityShift1280Px;
 using cndcam::thermal::thermalDisparityShiftPx;
 
@@ -338,8 +342,8 @@ inline bool isErasedOrBlank(const std::uint8_t* data, std::size_t len) {
 
 } // namespace detail
 
-inline void encodeThermalFlashRecord(const ThermalDepthConfig& cfg,
-                                     std::uint8_t out[kFlashThermalRecordSize]) {
+inline void encodeThermalFlashRecordV1(const ThermalDepthConfig& cfg,
+                                       std::uint8_t out[kFlashThermalRecordSize]) {
     std::memset(out, 0, kFlashThermalRecordSize);
     std::memcpy(out, kFlashThermalMagic, sizeof(kFlashThermalMagic));
     detail::putLe16(out + 8, kFlashThermalVersion);
@@ -354,13 +358,49 @@ inline void encodeThermalFlashRecord(const ThermalDepthConfig& cfg,
     detail::putLe32(out + 60, detail::crc32Ieee(out, 60));
 }
 
+inline void encodeThermalFlashRecord(const ThermalDepthConfig& cfg,
+                                     std::uint8_t out[kFlashThermalRecordSize]) {
+    encodeThermalFlashRecordV1(cfg, out);
+}
+
+inline void encodeThermalFlashRecordBlob(const ThermalDepthConfig& cfg,
+                                         std::vector<std::uint8_t>& out) {
+    if (!hasSecondThermalSegment(cfg)) {
+        out.resize(kFlashThermalRecordSize);
+        encodeThermalFlashRecordV1(cfg, out.data());
+        return;
+    }
+    out.assign(kFlashThermalRecordV2Size, 0);
+    std::memcpy(out.data(), kFlashThermalMagic, sizeof(kFlashThermalMagic));
+    detail::putLe16(out.data() + 8, kFlashThermalVersion2);
+    detail::putLe16(out.data() + 10, cfg.enabled ? 1u : 0u);
+    detail::putLe32(out.data() + 12, static_cast<std::uint32_t>(cfg.profile));
+    detail::putLeF64(out.data() + 16, cfg.t_cal_c);
+    detail::putLeF64(out.data() + 24, cfg.t_knee_c);
+    detail::putLeF64(out.data() + 32, cfg.alpha_f_per_c);
+    detail::putLeF64(out.data() + 40, cfg.dd_slope1_px_per_c);
+    detail::putLeF64(out.data() + 48, cfg.dd_static_1280_px);
+    detail::putLeF32(out.data() + 56, static_cast<float>(cfg.t_upper_c));
+    detail::putLeF32(out.data() + 60, static_cast<float>(cfg.t_mid_c));
+    detail::putLeF64(out.data() + 64, cfg.dd_slope2_px_per_c);
+    detail::putLe32(out.data() + 72, 0u);
+    detail::putLe32(out.data() + 76, detail::crc32Ieee(out.data(), 76));
+}
+
 inline bool decodeThermalFlashRecord(const std::uint8_t* data,
                                      std::size_t len,
                                      ThermalDepthConfig& in_out_cfg) {
     if (!data || len < kFlashThermalRecordSize) return false;
     if (std::memcmp(data, kFlashThermalMagic, sizeof(kFlashThermalMagic)) != 0) return false;
-    if (detail::getLe16(data + 8) != kFlashThermalVersion) return false;
-    if (detail::getLe32(data + 60) != detail::crc32Ieee(data, 60)) return false;
+    const std::uint16_t ver = detail::getLe16(data + 8);
+    if (ver == kFlashThermalVersion) {
+        if (detail::getLe32(data + 60) != detail::crc32Ieee(data, 60)) return false;
+    } else if (ver == kFlashThermalVersion2) {
+        if (len < kFlashThermalRecordV2Size) return false;
+        if (detail::getLe32(data + 76) != detail::crc32Ieee(data, 76)) return false;
+    } else {
+        return false;
+    }
 
     const std::uint16_t flags = detail::getLe16(data + 10);
     const double t_cal = detail::getLeF64(data + 16);
@@ -369,24 +409,33 @@ inline bool decodeThermalFlashRecord(const std::uint8_t* data,
     const double dd_slope1 = detail::getLeF64(data + 40);
     const double dd_static = detail::getLeF64(data + 48);
     const double t_upper = static_cast<double>(detail::getLeF32(data + 56));
+    const double t_mid = (ver == kFlashThermalVersion2) ? static_cast<double>(detail::getLeF32(data + 60)) : 0.0;
+    const double dd_slope2 = (ver == kFlashThermalVersion2) ? detail::getLeF64(data + 64) : 0.0;
     if (!std::isfinite(t_cal) || !std::isfinite(t_knee) || !std::isfinite(t_upper) ||
         !std::isfinite(alpha_f) || !std::isfinite(dd_slope1) || !std::isfinite(dd_static) ||
+        !std::isfinite(t_mid) || !std::isfinite(dd_slope2) ||
         t_cal < -20.0 || t_cal > 100.0 ||
         t_knee < -20.0 || t_knee > 100.0 ||
         t_upper < -20.0 || t_upper > 100.0 ||
         t_upper <= t_knee ||
         std::abs(alpha_f) > 0.01 ||
         std::abs(dd_slope1) > 0.5 ||
+        std::abs(dd_slope2) > 0.5 ||
         std::abs(dd_static) > 10.0) {
+        return false;
+    }
+    if (ver == kFlashThermalVersion2 && (t_mid <= t_knee || t_mid >= t_upper)) {
         return false;
     }
 
     in_out_cfg.enabled = (flags & 1u) != 0;
     in_out_cfg.t_cal_c = t_cal;
     in_out_cfg.t_knee_c = t_knee;
+    in_out_cfg.t_mid_c = t_mid;
     in_out_cfg.t_upper_c = t_upper;
     in_out_cfg.alpha_f_per_c = alpha_f;
     in_out_cfg.dd_slope1_px_per_c = dd_slope1;
+    in_out_cfg.dd_slope2_px_per_c = dd_slope2;
     in_out_cfg.dd_static_1280_px = dd_static;
     return true;
 }
@@ -399,8 +448,9 @@ inline bool patchLogWithThermalRecord(std::vector<std::uint8_t>& log_blob,
         if (why) *why = "thermal record requires t_upper_c > t_knee_c";
         return false;
     }
-    const std::size_t end = static_cast<std::size_t>(kFlashThermalRecordOffset) +
-                            kFlashThermalRecordSize;
+    std::vector<std::uint8_t> rec;
+    encodeThermalFlashRecordBlob(cfg, rec);
+    const std::size_t end = static_cast<std::size_t>(kFlashThermalRecordOffset) + rec.size();
     if (log_blob.size() < end) {
         if (why) *why = "calibration log file too small for thermal record";
         return false;
@@ -408,13 +458,26 @@ inline bool patchLogWithThermalRecord(std::vector<std::uint8_t>& log_blob,
     const std::uint8_t* dst = log_blob.data() + kFlashThermalRecordOffset;
     const bool has_magic =
         std::memcmp(dst, kFlashThermalMagic, sizeof(kFlashThermalMagic)) == 0;
-    if (!has_magic && !detail::isErasedOrBlank(dst, kFlashThermalRecordSize)) {
+    if (!has_magic && !detail::isErasedOrBlank(dst, rec.size())) {
         if (why) *why = "log tail holds unexpected non-zero vendor data; refusing to overwrite";
         return false;
     }
-    std::uint8_t rec[kFlashThermalRecordSize];
-    encodeThermalFlashRecord(cfg, rec);
-    std::memcpy(log_blob.data() + kFlashThermalRecordOffset, rec, kFlashThermalRecordSize);
+    const std::uint16_t cur_ver = has_magic ? detail::getLe16(dst + 8) : 0u;
+    if (rec.size() > kFlashThermalRecordSize && cur_ver != kFlashThermalVersion2) {
+        // Ensure extension bytes 64..79 are unused before upgrading a blank or v1 tail to v2.
+        if (!detail::isErasedOrBlank(dst + kFlashThermalRecordSize,
+                                     rec.size() - kFlashThermalRecordSize)) {
+            if (why) *why = "log tail extension bytes hold unexpected data; refusing v2 upgrade";
+            return false;
+        }
+    }
+    if (cur_ver == kFlashThermalVersion2 && rec.size() == kFlashThermalRecordSize &&
+        log_blob.size() >= static_cast<std::size_t>(kFlashThermalRecordOffset) + kFlashThermalRecordV2Size) {
+        // Clear v2 extension tail when writing back a v1 record.
+        std::memset(log_blob.data() + kFlashThermalRecordOffset + kFlashThermalRecordSize, 0,
+                    kFlashThermalRecordV2Size - kFlashThermalRecordSize);
+    }
+    std::memcpy(log_blob.data() + kFlashThermalRecordOffset, rec.data(), rec.size());
     return true;
 }
 
@@ -429,22 +492,36 @@ inline bool eraseThermalRecordFromLog(std::vector<std::uint8_t>& log_blob,
     std::uint8_t* dst = log_blob.data() + kFlashThermalRecordOffset;
     const bool has_magic =
         std::memcmp(dst, kFlashThermalMagic, sizeof(kFlashThermalMagic)) == 0;
+    const std::uint16_t cur_ver = has_magic ? detail::getLe16(dst + 8) : 0u;
+    const std::size_t clear_len =
+        (cur_ver == kFlashThermalVersion2 &&
+         log_blob.size() >= static_cast<std::size_t>(kFlashThermalRecordOffset) + kFlashThermalRecordV2Size)
+            ? kFlashThermalRecordV2Size
+            : kFlashThermalRecordSize;
     if (!has_magic && !detail::isErasedOrBlank(dst, kFlashThermalRecordSize)) {
         if (why) *why = "log tail does not hold a CNDTHRM1 record";
         return false;
     }
-    std::memset(dst, 0, kFlashThermalRecordSize);
+    std::memset(dst, 0, clear_len);
     return true;
 }
 
 inline std::string formatThermalConfigSummary(const ThermalDepthConfig* cfg) {
     if (!cfg) return "ERASED/BLANK";
-    char buf[256];
-    std::snprintf(buf, sizeof(buf),
-                  "enabled=%d slope1=%.6f dd_static=%.6f t_cal=%.2f t_knee=%.2f t_upper=%.2f alpha_f=%.6e",
-                  cfg->enabled ? 1 : 0,
-                  cfg->dd_slope1_px_per_c, cfg->dd_static_1280_px,
-                  cfg->t_cal_c, cfg->t_knee_c, cfg->t_upper_c, cfg->alpha_f_per_c);
+    char buf[320];
+    if (hasSecondThermalSegment(*cfg)) {
+        std::snprintf(buf, sizeof(buf),
+                      "enabled=%d slope1=%.6f slope2=%.6f dd_static=%.6f t_cal=%.2f t_knee=%.2f t_mid=%.2f t_upper=%.2f alpha_f=%.6e",
+                      cfg->enabled ? 1 : 0,
+                      cfg->dd_slope1_px_per_c, cfg->dd_slope2_px_per_c, cfg->dd_static_1280_px,
+                      cfg->t_cal_c, cfg->t_knee_c, cfg->t_mid_c, cfg->t_upper_c, cfg->alpha_f_per_c);
+    } else {
+        std::snprintf(buf, sizeof(buf),
+                      "enabled=%d slope1=%.6f dd_static=%.6f t_cal=%.2f t_knee=%.2f t_upper=%.2f alpha_f=%.6e",
+                      cfg->enabled ? 1 : 0,
+                      cfg->dd_slope1_px_per_c, cfg->dd_static_1280_px,
+                      cfg->t_cal_c, cfg->t_knee_c, cfg->t_upper_c, cfg->alpha_f_per_c);
+    }
     return std::string(buf);
 }
 
@@ -453,8 +530,10 @@ inline std::string describeThermalLogTail(const std::vector<std::uint8_t>& log_b
         return "UNAVAILABLE(small)";
     }
     const std::uint8_t* tail = log_blob.data() + kFlashThermalRecordOffset;
+    const std::size_t avail = std::min<std::size_t>(
+        kFlashThermalRecordMaxSize, log_blob.size() - kFlashThermalRecordOffset);
     ThermalDepthConfig decoded{};
-    if (decodeThermalFlashRecord(tail, kFlashThermalRecordSize, decoded)) {
+    if (decodeThermalFlashRecord(tail, avail, decoded)) {
         return formatThermalConfigSummary(&decoded);
     }
     if (detail::isErasedOrBlank(tail, kFlashThermalRecordSize)) {

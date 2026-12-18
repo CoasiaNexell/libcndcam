@@ -164,9 +164,11 @@ void readThermal(const cv::FileNode& node, CalibrationThermal& t) {
     any |= readIf(node["t_max_c"], t.t_max_c);
     any |= readIf(node["samples"], t.samples);
     any |= readIf(node["t_knee_c"], t.t_knee_c);
+    any |= readIf(node["t_mid_c"], t.t_mid_c);
     any |= readIf(node["t_upper_c"], t.t_upper_c);
     any |= readIf(node["alpha_f_per_c"], t.alpha_f_per_c);
     any |= readIf(node["dd_slope1_px_per_c"], t.dd_slope1_px_per_c);
+    any |= readIf(node["dd_slope2_px_per_c"], t.dd_slope2_px_per_c);
     any |= readIf(node["dd_static_px"], t.dd_static_px);
     any |= readIf(node["reference_fx_px"], t.reference_fx_px);
     any |= readIf(node["dy_slope_px_per_c"], t.dy_slope_px_per_c);
@@ -379,14 +381,17 @@ void writeBody(cv::FileStorage& fs, const StereoCalibration& c) {
         if (isThermalTempSet(th.t_max_c)) fs << "t_max_c" << th.t_max_c;
         if (th.samples >= 0) fs << "samples" << th.samples;
         if (isThermalTempSet(th.t_knee_c)) fs << "t_knee_c" << th.t_knee_c;
+        if (isThermalTempSet(th.t_mid_c)) fs << "t_mid_c" << th.t_mid_c;
         if (isThermalTempSet(th.t_upper_c)) fs << "t_upper_c" << th.t_upper_c;
         const bool has_curve =
             th.reference_fx_px > 0.0 || th.alpha_f_per_c != 0.0 ||
-            th.dd_slope1_px_per_c != 0.0 || th.dd_static_px != 0.0 ||
-            th.dy_slope_px_per_c != 0.0;
+            th.dd_slope1_px_per_c != 0.0 || th.dd_slope2_px_per_c != 0.0 ||
+            th.dd_static_px != 0.0 || th.dy_slope_px_per_c != 0.0;
         if (has_curve) {
             fs << "alpha_f_per_c" << th.alpha_f_per_c;
             fs << "dd_slope1_px_per_c" << th.dd_slope1_px_per_c;
+            if (isThermalTempSet(th.t_mid_c) || th.dd_slope2_px_per_c != 0.0)
+                fs << "dd_slope2_px_per_c" << th.dd_slope2_px_per_c;
             fs << "dd_static_px" << th.dd_static_px;
             fs << "reference_fx_px" << th.reference_fx_px;
             fs << "dy_slope_px_per_c" << th.dy_slope_px_per_c;

@@ -454,9 +454,11 @@ struct ThermalDepthConfig {
     bool enabled = false;
     double t_cal_c = 0.0;                 // Nominal factory calibration temperature (degC)
     double t_knee_c = 0.0;                // Vergence drift onset knee temperature P1 (degC)
+    double t_mid_c = 0.0;                 // Optional 2-segment breakpoint inside (P1, P2) (degC; 0 = 1-segment)
     double t_upper_c = 0.0;               // Vergence drift saturation temperature P2 (degC; must be > t_knee_c)
     double alpha_f_per_c = 0.0;           // Relative focal expansion (1/degC)
-    double dd_slope1_px_per_c = 0.0;      // Linear vergence slope between P1 and P2 at ref width (px/degC)
+    double dd_slope1_px_per_c = 0.0;      // Linear vergence slope in [P1, t_mid] (or [P1, P2] if 1-seg) (px/degC)
+    double dd_slope2_px_per_c = 0.0;      // Optional 2nd-segment vergence slope in [t_mid, P2] (px/degC)
     double dd_static_1280_px = 0.0;       // Per-unit / per-slot static disparity offset at ref width (px)
     double reference_fx_px = 0.0;         // Reference fx used to scale disparity shifts
     double t_min_clamp_c = 15.0;          // Safety temperature floor (degC)
@@ -611,8 +613,9 @@ public:
                                           double t2_c, double gt2_m, double meas2_m,
                                           std::string* why = nullptr) = 0;
     // Persist / clear the per-unit thermal parameters in module flash
-    // (protected tail of Factory calibration slot 0, verified with CRC-32 and
-    // FlashReader read-back check; saves optional log_f0.bin backup first).
+    // (protected tail of the active Factory calibration slot, or slot 0,
+    // verified with CRC-32 and FlashReader read-back check; saves optional
+    // log_f<slot>.bin backup first).
     virtual bool saveThermalCompensationToFlash(const std::string& backup_dir = "",
                                                 std::string* why = nullptr) = 0;
     virtual bool eraseThermalCompensationFromFlash(const std::string& backup_dir = "",
