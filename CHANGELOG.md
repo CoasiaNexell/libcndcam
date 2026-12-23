@@ -50,7 +50,6 @@ How to write an entry:
 
 ### Changed
 
-- Models: the small models are deleted.
 - **BREAKING:** Jetson NSDNet replaces the bundled v1.0 TensorRT engines with v1.2 engines for
   JetPack 6.2.1 and 7.2.2. Both the 20 mm and 60 mm baselines have disparity-only and confidence-map
   variants. The default cndcam-viewer config uses the v1.2 disparity-only engines. Update custom
@@ -63,6 +62,12 @@ How to write an entry:
   host and CUDA paths, including radius outlier filtering and optional voxel downsampling. The 3D
   view uses the 0.2–6 m depth range and keeps the first valid filtered cloud's centroid as its
   rotation and zoom pivot until Reset.
+
+### Removed
+
+- Jetson NSDNet: remove the v1.2 Small TensorRT engines at 640x480 for JetPack 6.2.1 and 7.2.2,
+  for both 20 mm and 60 mm baselines, including disparity-only and confidence-map variants.
+  Use the corresponding Nano engines at 640x480.
 
 ### Fixed
 
